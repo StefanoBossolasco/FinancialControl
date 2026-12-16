@@ -373,6 +373,8 @@ const Import = (() => {
         importedAt:  new Date().toISOString(),
         notes:       ''
       };
+      const time = rawDateStr.replace(' ', 'T');
+      if (!isNaN(new Date(time))) tx._time = time;   // only to pair exchanges, never saved
       // Charged on top of the amount: needed to follow the real account balance
       const fee = Math.abs(parseFloat((getRowVal(row, 'Fee', 'Commissione', 'Costo') || '0').toString().replace(/\s/g, '').replace(',', '.'))) || 0;
       if (fee) tx.fee = fee;
@@ -756,31 +758,38 @@ const Import = (() => {
   }
 
   // ── Exchange rate matching ────────────────────────────────
+  // USD for 1 EUR has stayed well inside this range since the euro exists: outside it, the two rows don't belong together
+  const plausibleRate = rate => rate >= 0.8 && rate <= 1.65;
+
   function matchExchanges(eurExchanges, usdExchanges) {
     if (!eurExchanges.length || !usdExchanges.length) return null;
 
+    // Every EUR → USD combination within 2 days and with a possible rate. The two sides of one exchange have the
+    // same time in Revolut's files, so the closest in time wins; on a tie, the rate nearest to the usual one.
+    const options = [];
+    eurExchanges.filter(e => e.amount < 0).forEach(e => usdExchanges.filter(u => u.amount > 0).forEach(u => {
+      const gap  = Math.abs(new Date(u._time || u.date) - new Date(e._time || e.date));
+      const rate = u.amount / Math.abs(e.amount);
+      if (gap <= 2 * 86400000 && plausibleRate(rate)) options.push({ e, u, gap, rate });
+    }));
+    const rates = options.map(o => o.rate).sort((x, y) => x - y);
+    const usual = rates[Math.floor(rates.length / 2)];
+    options.sort((x, y) => x.gap - y.gap || Math.abs(x.rate - usual) - Math.abs(y.rate - usual));
+
+    // Each side is used once: two exchanges close together can't share the same dollars
+    const used = new Set();
     const pairs = [];
     let totalEur = 0;
     let totalUsd = 0;
-
-    eurExchanges.forEach(eurTx => {
-      if (eurTx.amount >= 0) return; // Spent EUR to buy USD
-      const eurSpent = Math.abs(eurTx.amount);
-
-      const usdMatch = usdExchanges.find(u => {
-        if (u.amount <= 0) return false;
-        const dDiff = Math.abs(new Date(u.date) - new Date(eurTx.date));
-        return dDiff <= 2 * 86400000;
-      });
-
-      if (usdMatch) {
-        const usdRecv = usdMatch.amount;
-        const rate    = usdRecv / eurSpent;
-        pairs.push({ date: eurTx.date, eurSpent, usdReceived: usdRecv, rate }); // same shape as iOS
-        totalEur += eurSpent;
-        totalUsd += usdRecv;
-      }
+    options.forEach(({ e, u, rate }) => {
+      if (used.has(e) || used.has(u)) return;
+      used.add(e); used.add(u);
+      const eurSpent = Math.abs(e.amount);
+      pairs.push({ date: e.date, eurSpent, usdReceived: u.amount, rate }); // same shape as iOS
+      totalEur += eurSpent;
+      totalUsd += u.amount;
     });
+    pairs.sort((x, y) => x.date.localeCompare(y.date));
 
     if (!pairs.length || totalEur === 0) return null;
     const avgRate = totalUsd / totalEur;
@@ -799,6 +808,6 @@ const Import = (() => {
   return {
     SOURCES, readImportTable, detectImportSource, parseBySource,
     parseRevolutCSV, parseIntesaXLSX, parseSatispayXLSX, matchExchanges, applyEURConversion,
-    suggestCategory, categorize, findDuplicates, textSimilarity, ownAccountMovements, KW_MAP
+    suggestCategory, categorize, findDuplicates, textSimilarity, ownAccountMovements, plausibleRate, KW_MAP
   };
 })();

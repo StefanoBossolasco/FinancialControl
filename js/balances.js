@@ -64,7 +64,8 @@ const Balances = (() => {
       eur: Number(r.eurSpent ?? r.eur), usd: Number(r.usdReceived ?? r.usd)
     })).filter(r => {
       const key = `${r.date}|${r.eur}|${r.usd}`;
-      if (!(r.eur > 0 && r.usd > 0) || seen.has(key)) return false;
+      // Older imports could pair the wrong amounts: an impossible rate is ignored
+      if (!(r.eur > 0 && r.usd > 0) || !Import.plausibleRate(r.usd / r.eur) || seen.has(key)) return false;
       seen.add(key);
       return true;
     });
