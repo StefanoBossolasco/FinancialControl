@@ -1980,6 +1980,13 @@ async function handleSaveNote(e) {
 
 
 // ── EDIT TX MODAL ────────────────────────────────────────────────
+// The stored `type` can be a bank value (Transfer, Card Payment…): the direction comes from the amount
+function txDirection(t) {
+  const signed = t.amountEUR || t.amount || 0;
+  if (signed) return signed > 0 ? 'Income' : 'Expense';
+  return t.type === 'Income' ? 'Income' : 'Expense';
+}
+
 function openEditTxModal(id) {
   const txs = Data.getTransactions({});
   const t = txs.find(item => item.id === id);
@@ -1990,7 +1997,7 @@ function openEditTxModal(id) {
 
   el('edit-tx-id').value = id;
   el('edit-tx-date').value = t.date;
-  el('edit-tx-type').value = t.type || (t.amountEUR < 0 ? 'Expense' : 'Income');
+  el('edit-tx-type').value = txDirection(t);
   el('edit-tx-desc').value = t.description;
   el('edit-tx-amount').value = Math.abs(t.amount || t.amountEUR);
   el('edit-tx-currency').value = t.currency || 'EUR';
@@ -2032,6 +2039,10 @@ async function handleEditTx(e) {
   const year  = parseInt(dateStr.substring(0, 4));
   const month = dateStr.substring(0, 7);
 
+  // Keep the bank's own type unless the direction was changed by hand
+  const old = Data.getTransactions({}).find(t => t.id === id);
+  const keepType = old?.type && !['Expense', 'Income'].includes(old.type) && txDirection(old) === type;
+
   await Data.updateTransaction(id, {
     date: dateStr,
     month,
@@ -2042,7 +2053,7 @@ async function handleEditTx(e) {
     amountEUR: finalAmtEUR,
     category,
     source,
-    type,
+    type: keepType ? old.type : type,
     notes,
     walletId: walletId || undefined
   });

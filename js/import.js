@@ -776,7 +776,7 @@ const Import = (() => {
       if (usdMatch) {
         const usdRecv = usdMatch.amount;
         const rate    = usdRecv / eurSpent;
-        pairs.push({ date: eurTx.date, eur: eurSpent, usd: usdRecv, rate });
+        pairs.push({ date: eurTx.date, eurSpent, usdReceived: usdRecv, rate }); // same shape as iOS
         totalEur += eurSpent;
         totalUsd += usdRecv;
       }

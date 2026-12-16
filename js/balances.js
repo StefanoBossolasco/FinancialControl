@@ -56,7 +56,7 @@ const Balances = (() => {
 
   // ── EUR/USD rate ─────────────────────────────────────────
   // USD for 1 EUR: average of my recorded exchanges, else the one implied by the converted USD transactions.
-  // The web saves exchanges as {eur, usd}, iOS as {eurSpent, usdReceived}; re-imports can repeat them.
+  // Saved as {eurSpent, usdReceived} (older web imports: {eur, usd}); re-imports can repeat them.
   function exchangePairs(data) {
     const seen = new Set();
     return (data.exchangeRates || []).map(r => ({
@@ -388,5 +388,5 @@ const Balances = (() => {
       Math.abs(daysBetween(e.date, date)) <= 3) || null;
   }
 
-  return { ACCOUNTS, TOLERANCE, accountOf, accountInfo, parseAmount, cents, usdRate, analyse, expectedOn, diagnose, findLeg };
+  return { ACCOUNTS, TOLERANCE, accountOf, accountInfo, parseAmount, cents, exchangePairs, usdRate, analyse, expectedOn, diagnose, findLeg };
 })();

@@ -265,7 +265,14 @@ const Data = (() => {
 
   async function addExchangeRates(rates) {
     if (!_data) return;
-    _data.exchangeRates.push(...rates);
+    // exchangePairs reads both saved shapes and drops repeats: keep only the rates it counts as new
+    const before = _data.exchangeRates.length;
+    const count  = list => Balances.exchangePairs({ exchangeRates: list }).length;
+    rates.forEach(r => {
+      const list = [..._data.exchangeRates, r];
+      if (count(list) > count(_data.exchangeRates)) _data.exchangeRates = list;
+    });
+    if (_data.exchangeRates.length === before) return;
     await saveMeta();
   }
 
@@ -273,10 +280,9 @@ const Data = (() => {
 
   function getWeightedAverageRate() {
     if (!_data) return null;
-    const rates = _data.exchangeRates;
-    if (!rates.length) return null;
-    const totalEur = rates.reduce((s, r) => s + r.eurSpent, 0);
-    const totalUsd = rates.reduce((s, r) => s + r.usdReceived, 0);
+    const rates = Balances.exchangePairs(_data);
+    const totalEur = rates.reduce((s, r) => s + r.eur, 0);
+    const totalUsd = rates.reduce((s, r) => s + r.usd, 0);
     return totalEur > 0 ? totalUsd / totalEur : null;
   }
 
