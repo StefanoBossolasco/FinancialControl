@@ -821,6 +821,11 @@ th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .bal-row { margin-bottom: 0.9rem; }
 .bal-row input { font-size: 1.1rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .bal-preview { margin-top: 0.35rem; font-weight: 600; min-height: 1.3em; }
+.chart-note { margin-top: 14px; max-width: 80ch; }
+.chart-note-more { margin-top: 6px; }
+.chart-note-more summary { cursor: pointer; font-weight: 700; color: var(--text); }
+.chart-note-more p { margin: 6px 0; }
+.chart-note-more ul { padding-left: 1.1rem; max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
 .trf-legs { display: flex; flex-direction: column; gap: 10px; margin-bottom: 1.05rem; }
 .trf-legs label { display: flex; align-items: flex-start; gap: 0.6rem; font-size: 0.9rem; font-weight: 500; cursor: pointer; }
 

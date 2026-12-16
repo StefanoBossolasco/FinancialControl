@@ -2207,6 +2207,7 @@ function renderAnalytics() {
   el('balance-mode-daily')?.classList.toggle('btn-secondary', bMode !== 'daily');
   const balForecastData = prepareBalanceForecastData(selYear, bMode);
   Charts.balanceLine('chart-balance', balForecastData, bMode);
+  renderBalanceChartNote();
 
   // Annual category table
   const annualCats = Data.getAnnualCategoryTotals(selYear);
@@ -2223,10 +2224,31 @@ function renderAnalytics() {
   set('an-cat-table-body', rows || `<tr><td colspan="4" class="empty-row">Nessuna spesa registrata nel ${selYear}</td></tr>`);
 }
 
+// Says where the balance line comes from, and which transfers were completed by assumption
+function renderBalanceChartNote() {
+  const h = Balances.totalHistory(Data.get() || {}, todayIso());
+  if (!h) {
+    set('balance-chart-note', `Parte dal saldo iniziale delle impostazioni. <button class="btn-link" onclick="navigate('balances')">Inserisci i saldi reali</button> per calcolarlo a ritroso da quelli.`);
+    return;
+  }
+  const names = ids => escHtml(ids.map(id => Balances.accountInfo(id).label).join(', '));
+  const n = h.assumed.length;
+  const parts = [`Calcolato a ritroso dai saldi reali di ${names(h.included)}.`];
+  if (h.excluded.length) parts.push(`Non inclusi, perché senza saldo: ${names(h.excluded)}.`);
+  if (h.looseCount) parts.push(`${h.looseCount === 1 ? '1 movimento senza conto è compreso' : `${h.looseCount} movimenti senza conto sono compresi`} nel totale.`);
+  const rows = [...h.assumed].reverse().map(x => `<li>${fmtDay(x.entry.date)} · ${escHtml(x.entry.text)} · ${fmtCentsSigned(x.entry.cents, x.currency)} su ${names([x.account])}${x.to ? ` (altra parte: ${names([x.to])})` : ''}</li>`).join('');
+  set('balance-chart-note', parts.join(' ') + (n ? `<details class="chart-note-more"><summary>${n === 1 ? '1 trasferimento tra i tuoi conti registrato' : `${n} trasferimenti tra i tuoi conti registrati`} da una parte sola</summary>
+    <p>Nel totale non ${n === 1 ? 'conta' : 'contano'} come entrata o spesa. Nessun movimento è stato aggiunto.</p><ul>${rows}</ul></details>` : ''));
+}
+
 function prepareBalanceForecastData(year, mode = 'monthly') {
   const yr = parseInt(year);
   const settings = Data.getSettings();
   const initialBal = settings.initialBalance || 0;
+  // With real balances entered, the line goes through them and backwards; the initial balance is the fallback
+  const today = todayIso();
+  const hist = Balances.totalHistory(Data.get() || {}, today);
+  const histAt = date => hist.at(date > today ? today : date) / 100;
 
   // Tutte le transazioni fino ad oggi (per calcolare saldo reale corrente)
   const allTxs = Data.getTransactions({}).filter(t => t.category !== '__exchange__');
@@ -2243,7 +2265,7 @@ function prepareBalanceForecastData(year, mode = 'monthly') {
   let lastActualMonth = 0;
   for (let m = 1; m <= 12; m++) {
     const k = `${yr}-${String(m).padStart(2,'0')}`;
-    if (monthsWithTxs.has(k)) lastActualMonth = m;
+    if (hist ? k <= today.substring(0, 7) : monthsWithTxs.has(k)) lastActualMonth = m;
   }
 
   // Media mensile entrate dai mesi con dati (escluding zero-income months)
@@ -2280,6 +2302,15 @@ function prepareBalanceForecastData(year, mode = 'monthly') {
       labels.push(monthName);
 
       if (m <= lastActualMonth && lastActualMonth > 0) {
+        if (hist) {
+          // Saldo a fine mese (oggi per il mese in corso); niente linea prima del primo dato
+          const monthEnd = `${k}-${String(new Date(yr, m, 0).getDate()).padStart(2, '0')}`;
+          forecastData.push(null);
+          if (monthEnd < hist.firstDate) { realData.push(null); continue; }
+          lastRealVal = currentBalance = histAt(monthEnd);
+          realData.push(lastRealVal);
+          continue;
+        }
         // Mese con dati reali
         const monthIncome = monthlyData[k]?.income || 0;
         const monthExp    = monthlyData[k]?.expenses || 0;
@@ -2325,9 +2356,11 @@ function prepareBalanceForecastData(year, mode = 'monthly') {
     let currentBalance = balAtYearStart;
     let lastRealVal = null;
 
-    const dates = Object.keys(dateNet).sort();
+    const dates = hist
+      ? [...new Set([...hist.dates, today])].filter(d => d <= today && d.startsWith(String(yr))).sort()
+      : Object.keys(dateNet).sort();
     dates.forEach(d => {
-      currentBalance += dateNet[d];
+      currentBalance = hist ? histAt(d) : currentBalance + dateNet[d];
       const parts = d.split('-');
       labels.push(`${parts[2]}/${parts[1]}/${parts[0].slice(2)}`);
       realData.push(parseFloat(currentBalance.toFixed(2)));

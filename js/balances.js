@@ -388,5 +388,118 @@ const Balances = (() => {
       Math.abs(daysBetween(e.date, date)) <= 3) || null;
   }
 
-  return { ACCOUNTS, TOLERANCE, accountOf, accountInfo, parseAmount, cents, exchangePairs, usdRate, analyse, expectedOn, diagnose, findLeg };
+  // ── Total over time, backwards from the real balances ────
+  // Each account passes through every real balance entered: a date takes the first check on or after it and
+  // undoes the movements in between; after the last check the movements are added. All converted to EUR.
+  // A transfer between my accounts cancels out when both sides are known. When only one is, the missing
+  // side is assumed for this total only (never saved) and reported in `assumed`.
+  const OWN_NAMES = [['satispay', /satispay/i], ['intesa', /intesa|isybank/i], ['revolut_eur', /revolut/i]];
+  const SAVINGS_RX = /saving|money box|salvadanaio|invest/i;
+
+  // Is this entry surely between my accounts? → { to: the other account, or null when it is not known }
+  // Deliberately strict: "Trasferimenti" also holds money sent to other people, which is real spending.
+  function ownTransfer(e, accountId, included) {
+    const isMove = e.kind === 'move';
+    if (isMove && SAVINGS_RX.test(e.text)) return null;         // savings are not one of these accounts
+    const has = id => included.includes(id) && id !== accountId;
+    if ((isMove && e.move.kind === 'exchange') || (!isMove && e.tx.category === '__exchange__')) {
+      const to = accountId === 'revolut_usd' ? 'revolut_eur' : 'revolut_usd';
+      return has(to) ? { to } : null;
+    }
+    const named = OWN_NAMES.find(([id, rx]) => rx.test(e.text) &&
+      id !== accountId && !(id === 'revolut_eur' && accountId === 'revolut_usd'));
+    if (named) {
+      if (named[0] === 'revolut_eur' && !has('revolut_eur') && has('revolut_usd')) return { to: 'revolut_usd' };
+      return has(named[0]) ? { to: named[0] } : null;
+    }
+    const topUp = !isMove && /^revolut/.test(accountId) && /^top.?up/i.test(String(e.tx.type || ''));
+    if ((isMove && e.move.kind === 'internal') || topUp) return has('intesa') ? { to: 'intesa' } : null;
+    if (!isMove && /girocont/i.test(e.text)) {
+      const rest = included.filter(id => id !== accountId);
+      return rest.length ? { to: rest.length === 1 ? rest[0] : null } : null;
+    }
+    return null;
+  }
+
+  function totalHistory(data, today) {
+    const index = buildIndex(data);
+    const rate = index.rate;
+    const anchors = {};
+    [...(data.balanceChecks || [])].sort(byDate).forEach(c => {
+      const id = accountOf(c.account);
+      if (!id || !c.date || c.date > today) return;
+      // Same day: the last one entered replaces the others
+      const list = (anchors[id] || (anchors[id] = [])).filter(a => a.date !== c.date);
+      anchors[id] = [...list, { date: c.date, real: cents(c.real) }];
+    });
+    const convertible = id => convert(0, accountInfo(id).currency, 'EUR', rate) !== null;
+    const included = Object.keys(anchors).filter(convertible);
+    if (!included.length) return null;
+
+    const entries = {};
+    Object.keys(index.byAccount).forEach(id => {
+      entries[id] = index.byAccount[id].filter(e => e.cents && e.date <= today);
+    });
+    included.forEach(id => { entries[id] = entries[id] || []; });
+
+    // Missing side of one-sided transfers. Every entry can be the other half of one transfer only.
+    const used = new Set(), assumed = [], virtual = {}, skipped = new Set();
+    const legs = included.flatMap(id => entries[id].map(e => ({ id, e, own: ownTransfer(e, id, included) })))
+      .filter(x => x.own).sort((a, b) => a.e.date.localeCompare(b.e.date));
+    legs.forEach(({ id, e, own }) => {
+      if (used.has(e)) return;
+      const cur = accountInfo(id).currency;
+      let best = null, score = Infinity;
+      Object.keys(entries).filter(o => o !== id).forEach(o => entries[o].forEach(x => {
+        if (used.has(x)) return;
+        const sibling = e.move?.transferId && e.move.transferId === x.move?.transferId;
+        const days = Math.abs(daysBetween(e.date, x.date));
+        const want = convert(-e.cents, cur, accountInfo(o).currency, rate);
+        if (!sibling && (days > 5 || want === null || Math.sign(want) !== Math.sign(x.cents))) return;
+        const off = want === null ? 0 : Math.abs(x.cents - want);
+        // Different currencies: the rate of that day can be some way from the average
+        if (!sibling && off > (cur === accountInfo(o).currency ? TOLERANCE : Math.abs(want) * 0.1)) return;
+        const sc = sibling ? -1 : days * 1e9 + off;
+        if (sc < score) { best = x; score = sc; }
+      }));
+      used.add(e);
+      if (best) { used.add(best); return; }
+      assumed.push({ account: id, currency: cur, entry: e, to: own.to });
+      if (own.to) {
+        (virtual[own.to] || (virtual[own.to] = [])).push({ date: e.date, cents: convert(-e.cents, cur, accountInfo(own.to).currency, rate) });
+      } else skipped.add(e);   // other account unknown: leave the total as it is
+    });
+
+    // Transactions without an account still changed what I own; they just cannot be given to one account
+    const loose = index.unassigned.filter(t => t.date <= today && t.amountEUR != null && t.category !== '__exchange__')
+      .map(t => ({ date: t.date, cents: cents(t.amountEUR) }));
+    const firstAnchor = included.map(id => anchors[id][0].date).sort()[0];
+    const lastAnchor = included.map(id => anchors[id][anchors[id].length - 1].date).sort().pop();
+
+    const flows = {};
+    included.forEach(id => { flows[id] = [...entries[id].filter(e => !skipped.has(e)), ...(virtual[id] || [])]; });
+
+    function accountAt(id, date) {
+      const list = anchors[id];
+      const next = list.find(a => a.date >= date);
+      if (next) return next.real - sumBetween(flows[id], date, next.date);
+      const last = list[list.length - 1];
+      return last.real + sumBetween(flows[id], last.date, date);
+    }
+    // EUR cents at the end of `date`. Whole amounts, not my share of split subscriptions: that is what left the account.
+    function at(date) {
+      const own = included.reduce((s, id) => s + convert(accountAt(id, date), accountInfo(id).currency, 'EUR', rate), 0);
+      // Between the first and the last check the real balances already contain them
+      if (date < firstAnchor) return own - sumBetween(loose, date, firstAnchor);
+      return date > lastAnchor ? own + sumBetween(loose, lastAnchor, date) : own;
+    }
+
+    const dates = [...new Set([...included.flatMap(id => [...flows[id], ...anchors[id]]), ...loose].map(x => x.date))].sort();
+    return {
+      at, dates, firstDate: dates[0], firstAnchor, lastAnchor, included, assumed, looseCount: loose.length,
+      excluded: Object.keys(entries).filter(id => !included.includes(id) && entries[id].length)
+    };
+  }
+
+  return { ACCOUNTS, TOLERANCE, totalHistory, accountOf, accountInfo, parseAmount, cents, exchangePairs, usdRate, analyse, expectedOn, diagnose, findLeg };
 })();
