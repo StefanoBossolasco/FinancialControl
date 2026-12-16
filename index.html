@@ -29,7 +29,7 @@
   <!-- Lucide Icons -->
   <script src="https://cdn.jsdelivr.net/npm/lucide@0.395.0/dist/umd/lucide.min.js"></script>
 
-  <link rel="stylesheet" href="css/styles.css?v=2.1.2">
+  <link rel="stylesheet" href="css/styles.css?v=2.2.0">
 </head>
 <body>
 
@@ -133,6 +133,9 @@
       </a>
       <a href="#" class="nav-link" data-view="wallets" id="nav-wallets">
         <span class="nav-icon"><i data-lucide="wallet-cards" class="lucide-icon"></i></span><span>Wallet</span>
+      </a>
+      <a href="#" class="nav-link" data-view="balances" id="nav-balances">
+        <span class="nav-icon"><i data-lucide="scale" class="lucide-icon"></i></span><span>Verifica saldi</span>
       </a>
       <a href="#" class="nav-link" data-view="subscriptions" id="nav-subscriptions">
         <span class="nav-icon"><i data-lucide="repeat" class="lucide-icon"></i></span><span>Abbonamenti</span>
@@ -488,6 +491,32 @@
 
         <div class="sub-tabs" id="sub-tabs" role="tablist"></div>
         <div id="sub-list"></div>
+
+      </section>
+
+      <!-- ═══════════════════════════════════════════════════ -->
+      <!-- VIEW: ACCOUNT BALANCES                              -->
+      <!-- ═══════════════════════════════════════════════════ -->
+      <section id="view-balances" class="view hidden">
+
+        <div id="bal-overview">
+          <div class="page-head">
+            <p class="page-sub">Inserisci il saldo che vedi nell'app di ogni conto e controlla se corrisponde ai movimenti registrati.</p>
+            <div class="page-actions">
+              <button class="btn btn-secondary btn-sm" onclick="openTransferModal()">
+                <i data-lucide="arrow-left-right" class="lucide-icon icon-sm"></i> Trasferimento
+              </button>
+              <button class="btn btn-primary btn-sm" onclick="openBalanceModal()">
+                <i data-lucide="pencil-line" class="lucide-icon icon-sm"></i> Aggiorna saldi
+              </button>
+            </div>
+          </div>
+          <div class="hero-card" id="bal-hero"></div>
+          <div class="sub-grid" id="bal-list"></div>
+          <div id="bal-unassigned"></div>
+        </div>
+
+        <div id="bal-detail" class="hidden"></div>
 
       </section>
 
@@ -1186,17 +1215,97 @@
   </div>
 </div>
 
+<!-- ══════════════════════════════════════════════════════════ -->
+<!--  MODAL: REAL BALANCES                                     -->
+<!-- ══════════════════════════════════════════════════════════ -->
+<div id="modal-balance" class="modal-overlay hidden">
+  <div class="modal-content modal-md">
+    <div class="modal-header">
+      <h3 id="bal-m-title">Aggiorna saldi</h3>
+      <button class="icon-btn" onclick="closeBalanceModal()" aria-label="Chiudi">
+        <i data-lucide="x" class="lucide-icon"></i>
+      </button>
+    </div>
+    <form id="balance-form" novalidate>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="bal-m-date">Data del saldo</label>
+          <input type="date" id="bal-m-date" required>
+        </div>
+        <div id="bal-m-rows"></div>
+        <p class="form-hint mb-0" id="bal-m-hint"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeBalanceModal()">Annulla</button>
+        <button type="submit" class="btn btn-primary">Salva e verifica</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════ -->
+<!--  MODAL: TRANSFER BETWEEN MY ACCOUNTS                      -->
+<!-- ══════════════════════════════════════════════════════════ -->
+<div id="modal-transfer" class="modal-overlay hidden">
+  <div class="modal-content modal-md">
+    <div class="modal-header">
+      <h3>Trasferimento tra i miei conti</h3>
+      <button class="icon-btn" onclick="closeTransferModal()" aria-label="Chiudi">
+        <i data-lucide="x" class="lucide-icon"></i>
+      </button>
+    </div>
+    <form id="transfer-form" novalidate>
+      <div class="modal-body">
+        <div class="grid-2">
+          <div class="form-group">
+            <label for="trf-from">Da</label>
+            <select id="trf-from"></select>
+          </div>
+          <div class="form-group">
+            <label for="trf-to">A</label>
+            <select id="trf-to"></select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="trf-date">Data</label>
+          <input type="date" id="trf-date" required>
+        </div>
+        <div class="grid-2">
+          <div class="form-group">
+            <label for="trf-amount-from" id="trf-label-from">Importo uscito</label>
+            <input type="text" id="trf-amount-from" inputmode="decimal" placeholder="0,00" autocomplete="off">
+          </div>
+          <div class="form-group" id="trf-to-group">
+            <label for="trf-amount-to" id="trf-label-to">Importo arrivato</label>
+            <input type="text" id="trf-amount-to" inputmode="decimal" placeholder="0,00" autocomplete="off">
+          </div>
+        </div>
+        <div class="trf-legs">
+          <label><input type="checkbox" id="trf-leg-from"><span id="trf-leg-from-text"></span></label>
+          <label><input type="checkbox" id="trf-leg-to"><span id="trf-leg-to-text"></span></label>
+        </div>
+        <p class="form-hint mb-0">Cambia solo i saldi previsti dei conti: non viene contato come spesa o entrata.</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeTransferModal()">Annulla</button>
+        <button type="submit" class="btn btn-primary">Salva trasferimento</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- Scripts -->
 <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-firestore-compat.js"></script>
 <script src="js/firebase.js?v=2.0"></script>
 <script src="js/auth.js?v=2.0"></script>
-<script src="js/data.js?v=2.7"></script>
-<script src="js/import.js?v=3.2"></script>
+<script src="js/data.js?v=2.8"></script>
+<script src="js/import.js?v=3.3"></script>
 <script src="js/subscriptions.js?v=1.2"></script>
+<script src="js/balances.js?v=1.0"></script>
 <script src="js/charts.js?v=3.2"></script>
-<script src="js/app.js?v=3.4"></script>
+<script src="js/app.js?v=3.5"></script>
 <script>
   // Offline support for the home-screen app (https or localhost only)
   if ('serviceWorker' in navigator) {

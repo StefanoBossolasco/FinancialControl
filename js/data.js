@@ -8,6 +8,8 @@ const Data = (() => {
     budgets: { default: {} },
     wallets: [],
     subscriptionPrefs: {},
+    balanceChecks: [],
+    accountMovements: [],
     exchangeRates: [],
     categories: [
       'Affitto & Casa','Spesa Alimentare','Ristoranti & Bar',
@@ -24,6 +26,7 @@ const Data = (() => {
   let _unsubTx = null;
   let _unsubWallets = null;
   let _unsubSubs = null;
+  let _unsubBalances = [];
 
   const metaDoc   = () => fbDb.doc(`users/${_uid}/meta/main`);
   const txCol     = () => fbDb.collection(`users/${_uid}/transactions`);
@@ -34,6 +37,9 @@ const Data = (() => {
   const walletDoc = (id) => fbDb.doc(`users/${_uid}/wallets/${id}`);
   const subCol    = () => fbDb.collection(`users/${_uid}/subscriptions`);
   const subDoc    = (key) => fbDb.doc(`users/${_uid}/subscriptions/${Subscriptions.docId(key)}`);
+  // Balance page collections: same load, listener and delete logic for both
+  const BALANCE_COLS = ['balanceChecks', 'accountMovements'];
+  const userCol   = (name) => fbDb.collection(`users/${_uid}/${name}`);
   const prefsFromDocs = docs => {
     const map = {};
     docs.forEach(d => { const v = d.data(); if (v && v.key) map[v.key] = v; });
@@ -81,6 +87,13 @@ const Data = (() => {
       _data.subscriptionPrefs = prefsFromDocs(snap.docs);
     } catch(e) { console.warn('subscription prefs load failed:', e); }
 
+    for (const name of BALANCE_COLS) {
+      try {
+        const snap = await userCol(name).get();
+        _data[name] = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      } catch(e) { console.warn(name + ' load failed:', e); }
+    }
+
     if (_unsubTx) _unsubTx();
     _unsubTx = txCol().onSnapshot(snap => {
       snap.docChanges().forEach(change => {
@@ -110,6 +123,13 @@ const Data = (() => {
       rerenderIfVisible();
     }, err => console.warn('subscription snapshot error:', err));
 
+    _unsubBalances.forEach(stop => stop());
+    _unsubBalances = BALANCE_COLS.map(name => userCol(name).onSnapshot(snap => {
+      if (snap.metadata.hasPendingWrites) return;
+      _data[name] = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      rerenderIfVisible();
+    }, err => console.warn(name + ' snapshot error:', err)));
+
     return _data;
   }
 
@@ -117,6 +137,8 @@ const Data = (() => {
     if (_unsubTx) { _unsubTx(); _unsubTx = null; }
     if (_unsubWallets) { _unsubWallets(); _unsubWallets = null; }
     if (_unsubSubs) { _unsubSubs(); _unsubSubs = null; }
+    _unsubBalances.forEach(stop => stop());
+    _unsubBalances = [];
     _data = null;
     _uid  = null;
   }
@@ -152,6 +174,7 @@ const Data = (() => {
     for (const [key, pref] of Object.entries(_data.subscriptionPrefs || {})) {
       await subDoc(key).set({ ...pref, key });
     }
+    for (const name of BALANCE_COLS) await addDocs(name, _data[name] || [], true);
   }
 
   function getTransactions(filters = {}) {
@@ -400,6 +423,48 @@ const Data = (() => {
     await subDoc(key).delete();
   }
 
+  // ── Account balances ────────────────────────────────────────
+  // users/{uid}/balanceChecks/{id}: { account, currency, date: 'YYYY-MM-DD', real, expected, difference,
+  //   kind: 'baseline'|'check', createdAt }
+  //   account = a transaction `source`; amounts are in the account's currency; expected and difference are
+  //   what the platform computed when the balance was entered (null on the first one).
+  // users/{uid}/accountMovements/{id}: { account, currency, date, amount (signed), fee?, description,
+  //   kind: 'transfer'|'exchange'|'internal', transferId?, importId?, createdAt }
+  //   One side of a transfer between my own accounts. It changes the expected balance and nothing else:
+  //   it is not a transaction, so it never counts as income or spending.
+  async function addDocs(name, docs, keepLocal = false) {
+    if (!_data || !docs.length) return 0;
+    if (!keepLocal) {
+      const ids = new Set(docs.map(d => d.id));
+      _data[name] = (_data[name] || []).filter(d => !ids.has(d.id)).concat(docs);
+    }
+    for (let i = 0; i < docs.length; i += 450) {
+      const batch = fbDb.batch();
+      docs.slice(i, i + 450).forEach(({ id, ...rest }) => batch.set(userCol(name).doc(id), rest));
+      await batch.commit();
+    }
+    return docs.length;
+  }
+
+  async function deleteDocs(name, ids) {
+    if (!_data || !ids.length) return;
+    const gone = new Set(ids);
+    _data[name] = (_data[name] || []).filter(d => !gone.has(d.id));
+    const batch = fbDb.batch();
+    ids.forEach(id => batch.delete(userCol(name).doc(id)));
+    await batch.commit();
+  }
+
+  const getAccountMovements = () => _data ? (_data.accountMovements || []) : [];
+  const addBalanceChecks    = docs => addDocs('balanceChecks', docs);
+  const deleteBalanceCheck  = id => deleteDocs('balanceChecks', [id]);
+  // Rows already saved by an earlier import are left alone
+  const addAccountMovements = docs => {
+    const have = new Set(getAccountMovements().map(m => m.id));
+    return addDocs('accountMovements', docs.filter(d => !have.has(d.id)));
+  };
+  const deleteAccountMovements = ids => deleteDocs('accountMovements', ids);
+
   function getCategories() { return _data ? _data.categories : []; }
 
   async function addCategory(name) {
@@ -501,7 +566,7 @@ const Data = (() => {
 
   async function clearAll() {
     await clearAllTransactions();
-    if (_data) { _data.budgets = { default: {} }; _data.wallets = []; _data.subscriptionPrefs = {}; _data.settings = DEFAULTS.settings; }
+    if (_data) { _data.budgets = { default: {} }; _data.wallets = []; _data.subscriptionPrefs = {}; _data.balanceChecks = []; _data.accountMovements = []; _data.settings = DEFAULTS.settings; }
     await saveMeta();
     try {
       const snap = await budgetCol().get();
@@ -521,6 +586,16 @@ const Data = (() => {
       snap.docs.forEach(d => batch.delete(d.ref));
       await batch.commit();
     } catch(e) { console.warn('clearAll subscriptions:', e); }
+    for (const name of BALANCE_COLS) {
+      try {
+        const snap = await userCol(name).get();
+        for (let i = 0; i < snap.docs.length; i += 450) {
+          const batch = fbDb.batch();
+          snap.docs.slice(i, i + 450).forEach(d => batch.delete(d.ref));
+          await batch.commit();
+        }
+      } catch(e) { console.warn('clearAll ' + name + ':', e); }
+    }
   }
 
   // Legacy compat
@@ -537,6 +612,7 @@ const Data = (() => {
     getCategories, addCategory, deleteCategory,
     getWallets, getWallet, saveWallet, deleteWallet, getWalletStats, assignWallet,
     getSubscriptionPrefs, getSubscriptions, setSubscriptionPref, clearSubscriptionPref, shareFactors, myAmount,
+    getAccountMovements, addBalanceChecks, deleteBalanceCheck, addAccountMovements, deleteAccountMovements,
     getMonthlyTotals, getCategoryTotals, getAnnualCategoryTotals,
     getAvailableYears, getAvailableMonths,
     getSettings, updateSettings

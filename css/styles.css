@@ -786,6 +786,44 @@ th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .sub-pick-amount { font-weight: 700; font-size: 0.88rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sub-pick-empty { padding: 1rem; text-align: center; }
 
+/* ── Account balances ──────────────────────────────────────── */
+#bal-overview, #bal-detail { display: flex; flex-direction: column; gap: 20px; }
+#bal-unassigned:empty { display: none; }
+.bal-hero-status { font-size: 0.95rem; font-weight: 600; max-width: 62ch; }
+.bal-hero-note { margin-top: 12px; font-size: 0.8rem; font-weight: 500; opacity: 0.9; }
+.sub-pill.bal-off { background: var(--danger-soft); color: var(--danger); }
+.bal-card { cursor: default; }
+.bal-card:hover { transform: none; box-shadow: var(--shadow-card); }
+.bal-stats { grid-template-columns: repeat(3, 1fr); }
+.bal-card-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: auto; }
+.bal-none { display: flex; align-items: center; gap: 14px; }
+.bal-none-text { flex: 1; min-width: 0; }
+.bal-detail-card { display: flex; flex-direction: column; gap: 16px; }
+.bal-detail-card .bal-stats { padding: 14px 16px; }
+.bal-detail-card .bal-stats strong { font-size: 1.15rem; font-weight: 800; }
+.wallet-status.neutral { background: var(--surface-2); color: var(--text); }
+.bal-nocause { margin: -8px 0 14px; max-width: 70ch; }
+.bal-cause { background: var(--surface-2); border-radius: var(--radius-md); padding: 14px 16px; margin-bottom: 10px; }
+.bal-cause.explains { background: var(--accent-soft); }
+.bal-cause-head { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; margin-bottom: 3px; }
+.bal-cause-head .lucide-icon { width: 18px; height: 18px; color: var(--text2); }
+.bal-cause.explains .bal-cause-head .lucide-icon { color: var(--accent-ink); }
+.bal-cause .badge { background: var(--accent); color: #fff; }
+.bal-cause-facts { font-size: 0.88rem; font-weight: 600; margin-top: 6px; }
+.bal-cause .tx-list { background: var(--surface); border-radius: var(--radius-sm); margin-top: 10px; }
+.bal-cause > .btn { margin-top: 10px; background: var(--surface); }
+.bal-accept { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; margin-top: 16px; }
+.bal-accept p { flex: 1 1 320px; max-width: 70ch; }
+.bal-list-sub { padding: 0 12px 8px; margin-top: -8px; }
+.bal-hist { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border); }
+.card-head + .bal-hist { border-top: none; padding-top: 0; }
+.bal-hist-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; }
+.bal-row { margin-bottom: 0.9rem; }
+.bal-row input { font-size: 1.1rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.bal-preview { margin-top: 0.35rem; font-weight: 600; min-height: 1.3em; }
+.trf-legs { display: flex; flex-direction: column; gap: 10px; margin-bottom: 1.05rem; }
+.trf-legs label { display: flex; align-items: flex-start; gap: 0.6rem; font-size: 0.9rem; font-weight: 500; cursor: pointer; }
+
 /* ── Bulk selection bar ────────────────────────────────────── */
 .bulk-bar {
   position: fixed; bottom: 20px; z-index: 900;
@@ -1215,6 +1253,18 @@ tr.imp-excluded td:nth-child(2) { opacity: 1; }
   .sub-grid { grid-template-columns: 1fr; gap: 12px; }
   .sub-card:hover { transform: none; }
   .sub-stats { grid-template-columns: repeat(2, 1fr); row-gap: 8px; }
+  .bal-stats { grid-template-columns: repeat(3, 1fr); }
+  .bal-detail-card .bal-stats { padding: 12px; }
+  .bal-detail-card .bal-stats strong { font-size: 0.95rem; }
+  #bal-overview, #bal-detail { gap: 14px; }
+  #bal-hero .hero-stats { grid-template-columns: 1fr 1fr; }
+  #bal-hero .hero-stat:last-child { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; }
+  #bal-overview .page-actions { width: 100%; }
+  #bal-overview .page-actions .btn { flex: 1; }
+  .bal-none { flex-wrap: wrap; }
+  .bal-none .btn { width: 100%; }
+  .bal-hist-main { flex-direction: column; align-items: flex-start; }
+  .bal-accept .btn { width: 100%; }
   .wallet-detail-name { font-size: 1.25rem; }
 
   /* Budget table → stacked cards */

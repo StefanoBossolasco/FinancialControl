@@ -292,6 +292,25 @@ const Import = (() => {
     return txs;
   }
 
+  // 0..1: how much the merchant text of two transactions overlaps
+  function textSimilarity(a, b) {
+    return tokenSimilarity(tokens(merchantText(a) + ' ' + (a.details || '')), tokens(merchantText(b) + ' ' + (b.details || '')));
+  }
+
+  // Rows that only move money between my own accounts and are not imported as transactions (currency
+  // exchanges, Satispay top-ups and savings) → accountMovements docs, used only for the account balances.
+  function ownAccountMovements(rows) {
+    return rows.map(t => {
+      const m = {
+        id: `${t.source}-${t.id}`, importId: t.id, account: t.source, currency: t.currency, date: t.date,
+        amount: t.amount, description: t.description, kind: t.category === '__exchange__' ? 'exchange' : 'internal',
+        createdAt: new Date().toISOString()
+      };
+      if (t.fee) m.fee = t.fee;
+      return m;
+    });
+  }
+
   // Helper to extract value by multiple possible header names (case & BOM insensitive)
   function getRowVal(row, ...possibleKeys) {
     if (!row) return undefined;
@@ -354,6 +373,9 @@ const Import = (() => {
         importedAt:  new Date().toISOString(),
         notes:       ''
       };
+      // Charged on top of the amount: needed to follow the real account balance
+      const fee = Math.abs(parseFloat((getRowVal(row, 'Fee', 'Commissione', 'Costo') || '0').toString().replace(/\s/g, '').replace(',', '.'))) || 0;
+      if (fee) tx.fee = fee;
 
       if (type.toLowerCase() === 'exchange' || description.toLowerCase().includes('exchanged to') || description.toLowerCase().includes('cambio')) {
         exchanges.push(tx);
@@ -777,6 +799,6 @@ const Import = (() => {
   return {
     SOURCES, readImportTable, detectImportSource, parseBySource,
     parseRevolutCSV, parseIntesaXLSX, parseSatispayXLSX, matchExchanges, applyEURConversion,
-    suggestCategory, categorize, findDuplicates, KW_MAP
+    suggestCategory, categorize, findDuplicates, textSimilarity, ownAccountMovements, KW_MAP
   };
 })();

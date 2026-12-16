@@ -34,6 +34,9 @@ const S = {
   subKey: null,
   subAddKey: null,
 
+  // Balances page: open account ('' = the list, '__none__' = transactions without an account)
+  balAccount: '',
+
   // Transactions list
   txFilter: { search: '', category: '', source: '', year: '', wallet: '', page: 0, PAGE_SIZE: 50 },
   txSelected: new Set(),
@@ -50,6 +53,7 @@ const PAGE_TITLES = {
   dashboard:    'Home',
   budget:       'Budget',
   wallets:      'Wallet',
+  balances:     'Verifica saldi',
   subscriptions: 'Abbonamenti',
   import:       'Importa',
   transactions: 'Movimenti',
@@ -58,7 +62,7 @@ const PAGE_TITLES = {
 };
 
 // Views reached from the "Altro" sheet on phones
-const MORE_VIEWS = ['budget', 'subscriptions', 'analytics', 'import', 'settings'];
+const MORE_VIEWS = ['budget', 'balances', 'subscriptions', 'analytics', 'import', 'settings'];
 const MOBILE_BP = 860;
 
 // ── Helpers ───────────────────────────────────────────────────
@@ -117,7 +121,7 @@ function navigate(view) {
     l.classList.toggle('active', l.dataset.view === view || (l.dataset.view === 'more' && MORE_VIEWS.includes(view)));
   });
   closeMobileSheet();
-  if (S.view !== view) window.scrollTo(0, 0);
+  if (S.view !== view) { window.scrollTo(0, 0); S.balAccount = ''; }
 
   S.view = view;
   setText('page-title', PAGE_TITLES[view] || view);
@@ -129,6 +133,7 @@ function navigate(view) {
     case 'budget':       renderBudgetView();   break;
     case 'wallets':      renderWallets();      break;
     case 'subscriptions': renderSubscriptions(); break;
+    case 'balances':     renderBalances();     break;
     case 'import':       renderImport();       break;
     case 'transactions': renderTransactions(); break;
     case 'analytics':    renderAnalytics();    break;
@@ -720,14 +725,23 @@ function buildImportSummary() {
       </div>`
     : '';
 
+  const ownMoves  = importedOwnMovements();
+  const movesNote = ownMoves.length
+    ? `<div class="info-banner">
+        <span class="info-icon"><i data-lucide="scale" class="lucide-icon"></i></span>
+        <div><strong>${ownMoves.length} ${ownMoves.length === 1 ? 'movimento' : 'movimenti'} tra i tuoi conti</strong> (cambi valuta, ricariche)
+        ${ownMoves.length === 1 ? 'viene salvato' : 'vengono salvati'} solo per la verifica dei saldi: non ${ownMoves.length === 1 ? 'conta' : 'contano'} come spese o entrate.</div>
+      </div>`
+    : '';
+
   const confirmBtn = el('imp-confirm-btn');
   if (confirmBtn) {
-    confirmBtn.disabled = !toImport.length;
+    confirmBtn.disabled = !toImport.length && !ownMoves.length;
     confirmBtn.innerHTML = `<i data-lucide="check" class="lucide-icon icon-sm"></i> Importa ${toImport.length} transazioni`;
   }
 
   set('imp-summary-body', `
-    ${exclBanner}
+    ${exclBanner}${movesNote}
     <div class="summary-grid">
       <div class="summary-card"><span class="summary-label">Da importare</span><span class="summary-val">${toImport.length}</span></div>
       <div class="summary-card negative"><span class="summary-label">Uscite</span><span class="summary-val">${fmtCompact(totalExp)}</span></div>
@@ -740,6 +754,15 @@ function buildImportSummary() {
     </div>
   `);
   refreshIcons();
+}
+
+// Currency exchanges and excluded internal movements: kept only to follow the account balances.
+// A row you chose to include, or that is already on the platform, is a transaction and is left out.
+function importedOwnMovements() {
+  const exchanges = [S.imp.eurParsed, S.imp.usdParsed].flatMap(p => p?.exchanges || []);
+  const internal  = S.imp.merged.filter(t => t._internal && !t._include && t._dup?.level !== 'sure');
+  const have = new Set(Data.getAccountMovements().map(m => m.id));
+  return Import.ownAccountMovements([...exchanges, ...internal]).filter(m => !have.has(m.id));
 }
 
 // Rows the user kept in the preview, ready to save
@@ -755,11 +778,16 @@ async function confirmImport() {
     if (!tx.category) tx.category = 'Altro';
     return tx;
   });
-  if (!toSave.length) { showToast('Nessuna transazione valida da importare', 'warning'); return; }
+  const ownMoves = importedOwnMovements();
+  if (!toSave.length && !ownMoves.length) { showToast('Nessuna transazione valida da importare', 'warning'); return; }
 
   showToast('Salvataggio su Firebase…', 'info');
   // addTransactions skips ids already stored, so existing rows (and their wallet) are never overwritten
   const added = await Data.addTransactions(toSave);
+
+  // Separate from the transactions: a problem here must not hide that those were saved
+  try { await Data.addAccountMovements(ownMoves); }
+  catch (e) { console.warn('account movements save failed:', e); showToast('Cambi e ricariche non salvati per la verifica dei saldi', 'warning'); }
 
   // Save exchange rates
   if (S.imp.exchangeInfo?.pairs?.length) {
@@ -833,6 +861,7 @@ async function deleteTx(id) {
   if (S.view === 'dashboard') renderDashboard();
   else if (S.view === 'transactions') renderTransactions();
   else if (S.view === 'wallets') renderWallets();
+  else if (S.view === 'balances') renderBalances();
   showToast('Transazione eliminata', 'info');
 }
 
@@ -1015,6 +1044,482 @@ async function deleteWallet(id) {
   S.walletId = null;
   showToast('Wallet eliminato', 'info');
   navigate('wallets');
+}
+
+// ── ACCOUNT BALANCES ──────────────────────────────────────────
+// Calculations are in js/balances.js (amounts in cents of the account's currency).
+// Nothing here creates or edits a transaction by itself: causes only point at what to check.
+const BAL_STYLE = {
+  revolut_eur: { icon: 'euro',        color: '#2f6bff' },
+  revolut_usd: { icon: 'dollar-sign', color: '#7a4cf5' },
+  intesa:      { icon: 'landmark',    color: '#11a46a' },
+  satispay:    { icon: 'smartphone',  color: '#f23a4c' }
+};
+const CAUSE_ICON = {
+  duplicate: 'copy', transfer: 'arrow-left-right', exchange: 'arrow-left-right', unassigned: 'help-circle', 'unassigned-count': 'help-circle',
+  'same-day': 'clock', 'same-day-baseline': 'clock', extra: 'receipt', sign: 'flip-vertical-2', gap: 'calendar-x', currency: 'coins'
+};
+
+function balances() { return Balances.analyse(Data.get() || {}, todayIso()); }
+
+// Cents → "1.234,56 €" / "1.234,56 $"
+function fmtCents(c, currency = 'EUR') {
+  return new Intl.NumberFormat('it-IT', { style: 'currency', currency, currencyDisplay: 'narrowSymbol' }).format((c || 0) / 100);
+}
+function fmtCentsSigned(c, currency = 'EUR') {
+  return (c < 0 ? '−' : c > 0 ? '+' : '') + fmtCents(Math.abs(c), currency);
+}
+// Cents → "1234,56" for an input
+const centsToInput = c => (c / 100).toFixed(2).replace('.', ',');
+// "12 dic", with the year when it is not this one
+function fmtDay(iso) {
+  const d = new Date(iso + 'T00:00:00');
+  return d.toLocaleDateString('it-IT', { day: 'numeric', month: 'short',
+    ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) });
+}
+
+function balAvatar(id) {
+  const st = BAL_STYLE[id] || { icon: 'banknote', color: '#676776' };
+  return `<div class="tx-avatar" style="--c:${st.color}"><i data-lucide="${st.icon}" class="lucide-icon"></i></div>`;
+}
+
+// real - expected → "Mancano 12,00 €" (less money than expected) / "Ci sono 12,00 € in più"
+function balDiffText(diff, currency) {
+  return diff < 0 ? `Mancano ${fmtCents(-diff, currency)}` : `Ci sono ${fmtCents(diff, currency)} in più`;
+}
+
+function balPill(a) {
+  if (a.state === 'match')    return `<span class="sub-pill ok"><i data-lucide="check" class="lucide-icon"></i>Corrisponde</span>`;
+  if (a.state === 'off')      return `<span class="sub-pill bal-off"><i data-lucide="alert-triangle" class="lucide-icon"></i>${balDiffText(a.latest.diff, a.currency)}</span>`;
+  if (a.state === 'baseline') return `<span class="sub-pill"><i data-lucide="flag" class="lucide-icon"></i>Saldo di partenza</span>`;
+  return `<span class="sub-pill"><i data-lucide="circle-dashed" class="lucide-icon"></i>Da impostare</span>`;
+}
+
+function renderBalances() {
+  const res = balances();
+  const open = S.balAccount === '__none__' || res.accounts.some(a => a.id === S.balAccount);
+  el('bal-overview').classList.toggle('hidden', open);
+  el('bal-detail').classList.toggle('hidden', !open);
+  if (!open) renderBalOverview(res);
+  else if (S.balAccount === '__none__') renderBalUnassigned(res);
+  else renderBalDetail(res, res.accounts.find(a => a.id === S.balAccount));
+  refreshIcons();
+}
+
+function openBalAccount(id) {
+  S.balAccount = id;
+  window.scrollTo(0, 0);
+  renderBalances();
+}
+
+function renderBalOverview(res) {
+  const t = res.total;
+  const counted = t.checked - t.excluded.length;
+  const status = !t.checked ? 'Inserisci il primo saldo di ogni conto per iniziare.'
+    : t.off ? (Math.abs(t.diff) <= Balances.TOLERANCE
+        ? `${t.off} conti non corrispondono, ma le differenze si compensano: forse un trasferimento è registrato da una parte sola.`
+        : `${t.off === 1 ? '1 conto non corrisponde' : `${t.off} conti non corrispondono`} su ${t.checked}.`)
+    : !t.ok ? 'Punto di partenza impostato: alla prossima verifica vedrai se i conti tornano.'
+    : t.baseline ? `${t.ok === 1 ? '1 conto corrisponde' : `${t.ok} conti corrispondono`}, ${t.baseline} con il solo saldo di partenza.`
+    : `${t.checked === 1 ? 'Il conto inserito corrisponde' : `Tutti i ${t.checked} conti inseriti corrispondono`}.`;
+  const notes = [];
+  if (t.checked && t.checked < res.accounts.length) notes.push(`${res.accounts.length - t.checked} senza saldo, non inclusi nel totale`);
+  if (t.usesRate) notes.push(`1 € = ${res.rate.toFixed(4).replace('.', ',')} $ (${res.rateFrom === 'exchanges' ? 'media dei tuoi cambi' : 'media dei tuoi movimenti in USD'})`);
+  if (t.excluded.length) notes.push(`${t.excluded.join(', ')}: manca il cambio, non incluso`);
+  set('bal-hero', `
+    <div class="hero-label">Saldo reale totale</div>
+    <div class="hero-amount">${counted ? fmtCents(t.real) : '—'}</div>
+    <div class="bal-hero-status">${status}</div>
+    <div class="hero-stats">
+      <div class="hero-stat"><span class="hero-stat-label">Previsto</span><span class="kpi-value">${counted ? fmtCents(t.expected) : '—'}</span></div>
+      <div class="hero-stat"><span class="hero-stat-label">Differenza</span><span class="kpi-value">${counted && t.ok + t.off ? fmtCentsSigned(t.diff) : '—'}</span></div>
+      <div class="hero-stat" title="Conti che corrispondono"><span class="hero-stat-label">Conti a posto</span><span class="kpi-value">${t.checked - t.baseline ? `${t.ok}/${t.checked - t.baseline}` : '—'}</span></div>
+    </div>
+    ${notes.length ? `<div class="bal-hero-note">${escHtml(notes.join(' · '))}</div>` : ''}`);
+
+  set('bal-list', res.accounts.map(renderBalCard).join(''));
+
+  const n = res.unassigned.length;
+  set('bal-unassigned', n ? `<div class="card bal-none">
+      <div class="tx-avatar"><i data-lucide="help-circle" class="lucide-icon"></i></div>
+      <div class="bal-none-text"><strong>${n} ${n === 1 ? 'movimento' : 'movimenti'} senza conto</strong>
+        <p class="muted small">Salvati come "Altro / Contanti": non sono contati in nessun saldo.</p></div>
+      <button class="btn btn-secondary btn-sm" onclick="openBalAccount('__none__')">Vedi</button>
+    </div>` : '');
+}
+
+function balStats(a) {
+  const l = a.latest;
+  return `<div class="sub-stats bal-stats">
+    <div><span>Previsto</span><strong>${fmtCents(l.expected, a.currency)}</strong></div>
+    <div><span>Reale</span><strong>${fmtCents(l.real, a.currency)}</strong></div>
+    <div><span>Differenza</span><strong class="${a.state === 'off' ? 'negative' : ''}">${fmtCentsSigned(l.diff, a.currency)}</strong></div>
+  </div>`;
+}
+
+function balNowText(a) {
+  const n = a.since.length;
+  return n ? `Oggi previsto ${fmtCents(a.expectedNow, a.currency)} · ${n} ${n === 1 ? 'movimento' : 'movimenti'} dopo` : 'Nessun movimento dopo';
+}
+
+function renderBalCard(a) {
+  const n = a.entries.length;
+  return `<div class="sub-card bal-card">
+    <div class="sub-card-head">
+      ${balAvatar(a.id)}
+      <div class="sub-card-title">
+        <div class="sub-name">${escHtml(a.label)}</div>
+        <div class="sub-meta">${a.latest ? `Inserito il ${fmtDay(a.latest.date)}` : n ? `${n} ${n === 1 ? 'movimento registrato' : 'movimenti registrati'}` : 'Nessun movimento registrato'}</div>
+      </div>
+    </div>
+    <div class="sub-pills">${balPill(a)}</div>
+    ${a.latest ? `${balStats(a)}<div class="muted small">${balNowText(a)}</div>`
+      : `<p class="muted small">Il primo saldo che inserisci diventa il punto di partenza. Da lì in poi il saldo previsto segue i movimenti.</p>`}
+    <div class="bal-card-actions">
+      <button class="btn btn-secondary btn-sm" data-id="${escHtml(a.id)}" onclick="openBalAccount(this.dataset.id)">${a.state === 'off' ? 'Scopri perché' : 'Dettagli'}</button>
+      <button class="btn ${a.latest ? 'btn-secondary' : 'btn-primary'} btn-sm" data-id="${escHtml(a.id)}" onclick="openBalanceModal(this.dataset.id)">${a.latest ? 'Aggiorna' : 'Imposta saldo'}</button>
+    </div>
+  </div>`;
+}
+
+// One movement in the account's own currency (transactions and transfers between my accounts)
+function renderBalEntry(e, currency) {
+  const isTx = e.kind === 'tx';
+  const style = isTx ? Charts.categoryStyle(e.tx.category) : { color: '#3a8fd9', icon: 'arrow-left-right' };
+  const fee = (isTx ? e.tx : e.move).fee;
+  const meta = [fmtDay(e.date), isTx ? (e.tx.category === '__exchange__' ? 'Cambio valuta' : e.tx.category) : 'Tra i miei conti',
+    fee ? `commissione ${fmtCents(Balances.cents(fee), currency)} inclusa` : '', e.approx && e.cents !== null ? 'importo convertito' : ''].filter(Boolean);
+  const id = escHtml(e.id);
+  return `<div class="tx-row">
+    <div class="tx-avatar" style="--c:${style.color}"><i data-lucide="${style.icon}" class="lucide-icon"></i></div>
+    <div class="tx-main">
+      <div class="tx-title"><span class="tx-name" title="${escHtml(e.text)}">${escHtml(e.text)}</span></div>
+      <div class="muted small">${escHtml(meta.join(' · '))}</div>
+    </div>
+    <div class="tx-side">
+      <div class="tx-amount${e.cents > 0 ? ' in' : ''}">${e.cents === null ? 'Cambio mancante' : fmtCentsSigned(e.cents, currency)}</div>
+      <div class="tx-actions">${isTx
+        ? `<button class="btn-icon" data-id="${id}" onclick="openEditTxModal(this.dataset.id)" title="Modifica"><i data-lucide="pencil" class="lucide-icon icon-sm"></i></button>
+           <button class="btn-icon danger" data-id="${id}" onclick="deleteTx(this.dataset.id)" title="Elimina"><i data-lucide="trash-2" class="lucide-icon icon-sm"></i></button>`
+        : `<button class="btn-icon danger" data-id="${id}" onclick="deleteOwnMovement(this.dataset.id)" title="Elimina"><i data-lucide="trash-2" class="lucide-icon icon-sm"></i></button>`}
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderBalCause(c, i, a, res) {
+  const other = c.account ? res.accounts.find(b => b.id === c.account) : a;
+  let extra = '';
+  if (c.type === 'gap') extra = `<div class="bal-cause-facts">Dal ${fmtDay(c.from)} al ${fmtDay(c.to)} · <button class="btn-link" onclick="navigate('import')">Importa un estratto</button></div>`;
+  if (c.exchange) extra = `<div class="bal-cause-facts">${fmtDay(c.exchange.date)} · ${fmtCents(Balances.cents(c.exchange.eur))} → ${fmtCents(Balances.cents(c.exchange.usd), 'USD')}</div>`;
+  if (c.type === 'unassigned-count') extra = `<div class="bal-cause-facts"><button class="btn-link" onclick="openBalAccount('__none__')">Vedi i movimenti senza conto</button></div>`;
+  const rows = c.entries ? c.entries.map(e => renderBalEntry(e, other.currency)).join('')
+    : c.txs ? c.txs.map(t => renderTxRow(t, Data.getCategories())).join('') : '';
+  return `<div class="bal-cause${c.explains ? ' explains' : ''}">
+    <div class="bal-cause-head">
+      <i data-lucide="${CAUSE_ICON[c.type] || 'info'}" class="lucide-icon"></i>
+      <strong>${escHtml(c.title)}</strong>
+      ${c.explains ? '<span class="badge">Spiega la differenza</span>' : ''}
+    </div>
+    <p class="muted small">${escHtml(c.text)}</p>
+    ${extra}
+    ${rows ? `<div class="tx-list">${rows}</div>` : ''}
+    ${c.transfer ? `<button class="btn btn-secondary btn-sm" onclick="openTransferFromCause(${i})">Registra il trasferimento</button>` : ''}
+  </div>`;
+}
+
+function renderBalHistory(a) {
+  const live = new Map((a.evaluated || []).map(e => [e.check, e]));
+  return [...a.checks].reverse().map(c => {
+    const cur = c.currency || a.currency;
+    const ev = live.get(c);
+    const real = Balances.cents(c.real);
+    const first = c.difference === null || c.difference === undefined;
+    const diff = Balances.cents(c.difference);
+    const savedOk = Math.abs(diff) <= Balances.TOLERANCE;
+    let pill;
+    if (c.kind === 'baseline') pill = `<span class="sub-pill"><i data-lucide="flag" class="lucide-icon"></i>${first ? 'Saldo di partenza' : 'Nuova partenza'}</span>`;
+    else pill = savedOk ? '<span class="sub-pill ok">Corrispondeva</span>' : `<span class="sub-pill bal-off">${fmtCentsSigned(diff, cur)}</span>`;
+    // The result today can differ from the saved one, if transactions were fixed or added since
+    if (c.kind !== 'baseline' && ev && ev.match !== savedOk)
+      pill += ev.match ? '<span class="sub-pill ok"><i data-lucide="check" class="lucide-icon"></i>Ora corrisponde</span>'
+        : `<span class="sub-pill bal-off">Ora ${fmtCentsSigned(ev.diff, cur)}</span>`;
+    const was = first ? 'Primo saldo inserito' : `Previsto ${fmtCents(Balances.cents(c.expected), cur)}${c.kind === 'baseline' && !savedOk ? ` · accettata ${fmtCentsSigned(diff, cur)}` : ''}`;
+    return `<div class="bal-hist">
+      <div class="bal-hist-main"><strong>${fmtDay(c.date)}</strong><span class="muted small">${was}</span><div class="sub-pills">${pill}</div></div>
+      <strong class="mono">${fmtCents(real, cur)}</strong>
+      <button class="btn-icon danger" data-id="${escHtml(c.id)}" onclick="deleteBalanceCheck(this.dataset.id)" title="Elimina"><i data-lucide="trash-2" class="lucide-icon icon-sm"></i></button>
+    </div>`;
+  }).join('');
+}
+
+const BAL_BACK = `<button class="btn btn-secondary btn-sm bal-back" onclick="openBalAccount('')"><i data-lucide="chevron-left" class="lucide-icon icon-sm"></i> Tutti i conti</button>`;
+let balCauses = [];
+
+function renderBalDetail(res, a) {
+  const id = escHtml(a.id);
+  balCauses = Balances.diagnose(res, a.id);
+  const off = a.state === 'off';
+  const explained = balCauses.some(c => c.explains);
+  const banner = {
+    none:     ['zero', 'circle-dashed', 'Nessun saldo inserito: il primo diventa il punto di partenza.'],
+    baseline: ['neutral', 'flag', a.latest && `Punto di partenza: ${fmtCents(a.latest.real, a.currency)} a fine giornata del ${fmtDay(a.latest.date)}.`],
+    match:    ['positive', 'check-circle-2', a.latest && `Corrisponde: il saldo reale del ${fmtDay(a.latest.date)} è quello previsto.`],
+    off:      ['negative', 'alert-triangle', a.latest && `${balDiffText(a.latest.diff, a.currency)} rispetto al previsto del ${fmtDay(a.latest.date)}.`]
+  }[a.state];
+
+  const listed = off ? a.window.entries : (a.since || []);
+  const listTitle = off ? (a.window.from === a.window.to ? `Movimenti del ${fmtDay(a.window.to)}` : `Movimenti dall'ultima volta che corrispondeva`) : 'Movimenti dopo l\'ultimo saldo';
+  const listSub = off && a.window.from !== a.window.to ? `dopo il ${fmtDay(a.window.from)} e fino al ${fmtDay(a.window.to)}` : '';
+  const total = listed.reduce((s, e) => s + (e.cents || 0), 0);
+
+  set('bal-detail', `
+    <div>${BAL_BACK}</div>
+    <div class="card bal-detail-card">
+      <div class="wallet-detail-head mb-0">
+        <div class="wallet-detail-title">${balAvatar(a.id)}
+          <div style="min-width:0"><h2 class="wallet-detail-name">${escHtml(a.label)}</h2>
+          <p class="muted small">${a.latest ? `Saldo inserito il ${fmtDay(a.latest.date)} · ${balNowText(a).toLowerCase()}` : 'In ' + a.currency}</p></div>
+        </div>
+        <div class="wallet-detail-actions">
+          <button class="btn btn-secondary btn-sm" data-id="${id}" onclick="openTransferModal({ from: this.dataset.id })"><i data-lucide="arrow-left-right" class="lucide-icon icon-sm"></i> Trasferimento</button>
+          <button class="btn btn-primary btn-sm" data-id="${id}" onclick="openBalanceModal(this.dataset.id)"><i data-lucide="pencil-line" class="lucide-icon icon-sm"></i> ${a.latest ? 'Aggiorna saldo' : 'Imposta saldo'}</button>
+        </div>
+      </div>
+      <div class="wallet-status ${banner[0]}"><i data-lucide="${banner[1]}" class="lucide-icon"></i><span>${banner[2]}</span></div>
+      ${a.latest ? balStats(a) : ''}
+    </div>
+
+    ${off ? `<div class="card">
+      <div class="card-head"><h3 class="card-heading">Possibili cause</h3></div>
+      ${!explained ? `<p class="muted small bal-nocause">Nessuna causa certa. ${a.latest.diff < 0
+        ? 'Il saldo reale è più basso: di solito manca una spesa, una commissione o un prelievo.'
+        : 'Il saldo reale è più alto: di solito manca un’entrata, oppure una spesa è stata contata due volte.'}</p>` : ''}
+      ${balCauses.map((c, i) => renderBalCause(c, i, a, res)).join('')}
+      <div class="bal-accept">
+        <p class="muted small">Non trovi la causa? Puoi accettare la differenza: i prossimi controlli partono dal saldo reale del ${fmtDay(a.latest.date)}. Nessun movimento viene creato o modificato.</p>
+        <button class="btn btn-secondary btn-sm" data-id="${id}" onclick="acceptBalance(this.dataset.id)"><i data-lucide="flag" class="lucide-icon icon-sm"></i> Riparti da questo saldo</button>
+      </div>
+    </div>` : ''}
+
+    ${a.latest ? `<div class="card list-card">
+      <div class="card-head"><div><h3 class="card-heading">${listTitle}</h3><span class="muted small">${listed.length}</span></div>
+        ${listed.length ? `<span class="muted small">Totale ${fmtCentsSigned(total, a.currency)}</span>` : ''}</div>
+      ${listSub ? `<p class="muted small bal-list-sub">${listSub}</p>` : ''}
+      <div class="tx-list tx-list-scroll">${listed.length ? [...listed].reverse().map(e => renderBalEntry(e, a.currency)).join('')
+        : emptyState('receipt', 'Nessun movimento', '')}</div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h3 class="card-heading">Storico verifiche</h3></div>
+      ${renderBalHistory(a)}
+    </div>` : ''}`);
+}
+
+function renderBalUnassigned(res) {
+  const PAGE = 100;
+  const txs = res.unassigned;
+  set('bal-detail', `
+    <div>${BAL_BACK}</div>
+    <div class="card list-card">
+      <div class="card-head"><div><h3 class="card-heading">Movimenti senza conto</h3><span class="muted small">${txs.length}</span></div></div>
+      <p class="muted small bal-list-sub">Non sono contati in nessun saldo. Per assegnarne uno, modificalo e scegli "Fonte / conto".${txs.length > PAGE ? ` Qui vedi i ${PAGE} più recenti.` : ''}</p>
+      <div class="tx-list">${txs.length ? renderTxList(txs.slice(0, PAGE), Data.getCategories()) : emptyState('check-circle-2', 'Tutti i movimenti hanno un conto', '')}</div>
+    </div>`);
+}
+
+// Firestore promises wait for the network, so the page does not: local data is already updated
+function saveInBackground(promise) {
+  promise.catch(e => {
+    console.error('balance save failed:', e);
+    showToast('Salvataggio su Firebase non riuscito: il dato potrebbe non restare', 'error');
+  });
+}
+
+// ── Enter real balances (one account or all of them) ──
+let balModalAccounts = [];
+
+function openBalanceModal(id = '') {
+  const res = balances();
+  balModalAccounts = id ? res.accounts.filter(a => a.id === id) : res.accounts;
+  setText('bal-m-title', id ? `Saldo ${balModalAccounts[0].label}` : 'Aggiorna saldi');
+  el('bal-m-date').max = todayIso();
+  el('bal-m-date').value = todayIso();
+  setText('bal-m-hint', `${id ? '' : 'Lascia vuoti i conti che non vuoi aggiornare. '}Il saldo vale a fine giornata: i movimenti di quel giorno sono già compresi.`);
+  set('bal-m-rows', balModalAccounts.map((a, i) => `<div class="form-group bal-row">
+      <label for="bal-in-${i}">${escHtml(a.label)} (${a.currency === 'USD' ? '$' : '€'})</label>
+      <input type="text" id="bal-in-${i}" inputmode="decimal" placeholder="${a.latest ? centsToInput(a.expectedNow) : '0,00'}" autocomplete="off" oninput="updateBalancePreview()">
+      <div class="bal-preview small" id="bal-prev-${i}" aria-live="polite"></div>
+    </div>`).join(''));
+  updateBalancePreview();
+  el('modal-balance').classList.remove('hidden');
+  el('bal-in-0').focus();
+}
+
+function closeBalanceModal() { el('modal-balance').classList.add('hidden'); }
+
+// Reads the form: one item per filled row, with `error` when it cannot be saved
+function readBalanceForm() {
+  const date = el('bal-m-date').value;
+  return balModalAccounts.map((a, i) => {
+    const text = el(`bal-in-${i}`).value.trim();
+    if (!text) return { a, i, empty: true };
+    const value = Balances.parseAmount(text);
+    if (value === null) return { a, i, error: 'Importo non valido' };
+    if (!date || date > todayIso()) return { a, i, error: 'Scegli una data, non futura' };
+    if (a.baseline && date < a.baseline.date) return { a, i, error: `La data è prima del saldo di partenza (${fmtDay(a.baseline.date)})` };
+    const real = Balances.cents(value);
+    const expected = Balances.expectedOn(a, date);
+    return { a, i, date, real, expected, diff: expected === null ? null : real - expected };
+  });
+}
+
+function updateBalancePreview() {
+  const date = el('bal-m-date').value;
+  readBalanceForm().forEach(r => {
+    const box = el(`bal-prev-${r.i}`);
+    const cur = r.a.currency;
+    let text, cls = 'muted';
+    if (r.error) { text = r.error; cls = 'negative'; }
+    else if (r.empty) {
+      const exp = date ? Balances.expectedOn(r.a, date) : null;
+      text = exp !== null ? `Previsto ${fmtCents(exp, cur)}` : r.a.baseline ? '' : 'Primo saldo: sarà il punto di partenza';
+    }
+    else if (r.expected === null) text = `${fmtCents(r.real, cur)} sarà il punto di partenza`;
+    else if (Math.abs(r.diff) <= Balances.TOLERANCE) { text = `${fmtCents(r.real, cur)} corrisponde al previsto`; cls = 'positive'; }
+    else { text = `${fmtCents(r.real, cur)}, previsto ${fmtCents(r.expected, cur)}. ${balDiffText(r.diff, cur)}`; cls = 'negative'; }
+    box.className = `bal-preview small ${cls}`;
+    box.textContent = text;
+  });
+}
+
+function newCheck(a, date, real, expected, kind, i = 0) {
+  return {
+    id: `bc_${Date.now().toString(36)}${i}${Math.random().toString(36).substring(2, 6)}`,
+    account: a.id, currency: a.currency, date, real: real / 100,
+    expected: expected === null ? null : expected / 100,
+    difference: expected === null ? null : (real - expected) / 100,
+    kind, createdAt: new Date().toISOString()
+  };
+}
+
+function handleSaveBalances(e) {
+  e.preventDefault();
+  const rows = readBalanceForm().filter(r => !r.empty);
+  if (!rows.length) { showToast('Inserisci almeno un saldo', 'warning'); return; }
+  const bad = rows.find(r => r.error);
+  if (bad) { showToast(`${bad.a.label}: ${bad.error}`, 'warning'); el(`bal-in-${bad.i}`).focus(); return; }
+  const docs = rows.map(r => newCheck(r.a, r.date, r.real, r.expected, r.expected === null ? 'baseline' : 'check', r.i));
+  saveInBackground(Data.addBalanceChecks(docs));
+  closeBalanceModal();
+  const off = rows.filter(r => r.diff !== null && Math.abs(r.diff) > Balances.TOLERANCE).length;
+  showToast(off ? `${docs.length === 1 ? 'Saldo salvato' : 'Saldi salvati'}: ${off === 1 ? '1 conto non corrisponde' : `${off} conti non corrispondono`}`
+    : docs.length === 1 ? 'Saldo salvato' : 'Saldi salvati', off ? 'warning' : 'success');
+  renderBalances();
+}
+
+function acceptBalance(id) {
+  const a = balances().accounts.find(x => x.id === id);
+  if (!a || a.state !== 'off') return;
+  if (!confirm(`Ripartire da ${fmtCents(a.latest.real, a.currency)} al ${fmtDay(a.latest.date)}? La differenza di ${fmtCentsSigned(a.latest.diff, a.currency)} resta nello storico e non verrà più segnalata.`)) return;
+  saveInBackground(Data.addBalanceChecks([newCheck(a, a.latest.date, a.latest.real, a.latest.expected, 'baseline')]));
+  showToast('Nuovo saldo di partenza salvato', 'success');
+  renderBalances();
+}
+
+function deleteBalanceCheck(id) {
+  const a = balances().accounts.find(x => x.checks.some(c => c.id === id));
+  if (!a) return;
+  const isBase = a.baseline.id === id && a.checks.length > 1;
+  if (!confirm(isBase ? 'Eliminare il saldo di partenza? Un altro saldo dello storico diventa il punto di partenza e le differenze cambiano.' : 'Eliminare questa verifica?')) return;
+  saveInBackground(Data.deleteBalanceCheck(id));
+  showToast('Verifica eliminata', 'info');
+  renderBalances();
+}
+
+// ── Transfers between my accounts ──
+function openTransferFromCause(i) { openTransferModal(balCauses[i]?.transfer || {}); }
+
+// preset: { from, to, date, amountFrom, amountTo (cents), legs: ['from','to'] | null = detect }
+function openTransferModal(preset = {}) {
+  const accounts = balances().accounts;
+  const from = preset.from || 'intesa';
+  const to = preset.to || accounts.find(a => a.id !== from).id;
+  const options = sel => accounts.map(a => `<option value="${escHtml(a.id)}" ${a.id === sel ? 'selected' : ''}>${escHtml(a.label)}</option>`).join('');
+  set('trf-from', options(from));
+  set('trf-to', options(to));
+  el('trf-date').max = todayIso();
+  el('trf-date').value = preset.date || todayIso();
+  el('trf-amount-from').value = preset.amountFrom ? centsToInput(preset.amountFrom) : '';
+  el('trf-amount-to').value = preset.amountTo ? centsToInput(preset.amountTo) : '';
+  el('trf-leg-from').checked = el('trf-leg-to').checked = true;
+  updateTransferForm();
+  if (preset.legs) {
+    el('trf-leg-from').checked = preset.legs.includes('from');
+    el('trf-leg-to').checked = preset.legs.includes('to');
+  }
+  el('modal-transfer').classList.remove('hidden');
+}
+
+function closeTransferModal() { el('modal-transfer').classList.add('hidden'); }
+
+function readTransferForm() {
+  const accounts = balances().accounts;
+  const side = k => accounts.find(a => a.id === el(`trf-${k}`).value);
+  const from = side('from'), to = side('to');
+  const same = from.currency === to.currency;
+  const amountFrom = Balances.parseAmount(el('trf-amount-from').value);
+  return { from, to, same, date: el('trf-date').value, amountFrom,
+    amountTo: same ? amountFrom : Balances.parseAmount(el('trf-amount-to').value) };
+}
+
+// Says which side is already among the movements, and unticks it: the same money must not count twice
+function updateTransferForm() {
+  const f = readTransferForm();
+  const sym = a => a.currency === 'USD' ? '$' : '€';
+  el('trf-to-group').classList.toggle('hidden', f.same);
+  setText('trf-label-from', f.same ? `Importo (${sym(f.from)})` : `Uscito (${sym(f.from)})`);
+  setText('trf-label-to', `Arrivato (${sym(f.to)})`);
+  [['from', f.from, f.amountFrom, -1, 'l\'uscita da'], ['to', f.to, f.amountTo, 1, 'l\'entrata su']].forEach(([k, acc, amount, sign, label]) => {
+    const leg = amount > 0 && f.date ? Balances.findLeg(acc, f.date, sign * Balances.cents(amount)) : null;
+    el(`trf-leg-${k}`).checked = !leg;
+    setText(`trf-leg-${k}-text`, leg
+      ? `Registra ${label} ${acc.label}. C'è già: "${leg.text.substring(0, 50)}" del ${fmtDay(leg.date)}`
+      : `Registra ${label} ${acc.label}`);
+  });
+}
+
+function handleSaveTransfer(e) {
+  e.preventDefault();
+  const f = readTransferForm();
+  const legFrom = el('trf-leg-from').checked, legTo = el('trf-leg-to').checked;
+  const problem = f.from.id === f.to.id ? 'Scegli due conti diversi'
+    : !(f.amountFrom > 0) || !(f.amountTo > 0) ? 'Inserisci un importo valido'
+    : !f.date || f.date > todayIso() ? 'Scegli una data, non futura'
+    : !legFrom && !legTo ? 'Scegli almeno un lato da registrare' : '';
+  if (problem) { showToast(problem, 'warning'); return; }
+  const transferId = 'tr_' + Date.now().toString(36) + Math.random().toString(36).substring(2, 6);
+  const leg = (k, acc, amount, description) => ({
+    id: `${transferId}_${k}`, transferId, account: acc.id, currency: acc.currency, date: f.date,
+    amount, description, kind: 'transfer', createdAt: new Date().toISOString()
+  });
+  const docs = [];
+  if (legFrom) docs.push(leg('out', f.from, -f.amountFrom, `Verso ${f.to.label}`));
+  if (legTo)   docs.push(leg('in', f.to, f.amountTo, `Da ${f.from.label}`));
+  saveInBackground(Data.addAccountMovements(docs));
+  closeTransferModal();
+  showToast('Trasferimento salvato', 'success');
+  if (S.view === 'balances') renderBalances();
+}
+
+function deleteOwnMovement(id) {
+  const all = Data.getAccountMovements();
+  const m = all.find(x => x.id === id);
+  if (!m) return;
+  const ids = m.transferId ? all.filter(x => x.transferId === m.transferId).map(x => x.id) : [id];
+  if (!confirm(ids.length > 1 ? 'Eliminare questo trasferimento da entrambi i conti?' : 'Eliminare questo movimento tra i tuoi conti?')) return;
+  saveInBackground(Data.deleteAccountMovements(ids));
+  showToast('Movimento eliminato', 'info');
+  renderBalances();
 }
 
 // ── SUBSCRIPTIONS ─────────────────────────────────────────────
@@ -1438,7 +1943,7 @@ async function handleSaveSingleExpense(e) {
   closeAddExpenseModal();
   showToast('Spesa salvata su Firebase!', 'success');
 
-  if (S.view !== 'wallets') {
+  if (!['wallets', 'balances'].includes(S.view)) {
     S.year = year;
     S.month = parseInt(dateStr.substring(5, 7));
   }
@@ -1545,7 +2050,7 @@ async function handleEditTx(e) {
   closeEditTxModal();
   showToast('Transazione modificata!', 'success');
 
-  if (S.view !== 'wallets') {
+  if (!['wallets', 'balances'].includes(S.view)) {
     S.year = year;
     S.month = parseInt(dateStr.substring(5, 7));
   }
@@ -2605,6 +3110,10 @@ document.addEventListener('DOMContentLoaded', () => {
   el('edit-note-form')?.addEventListener('submit', handleSaveNote);
   el('edit-tx-form')?.addEventListener('submit', handleEditTx);
   el('wallet-form')?.addEventListener('submit', handleSaveWallet);
+  el('balance-form')?.addEventListener('submit', handleSaveBalances);
+  el('bal-m-date')?.addEventListener('input', updateBalancePreview);
+  el('transfer-form')?.addEventListener('submit', handleSaveTransfer);
+  ['trf-from', 'trf-to', 'trf-date', 'trf-amount-from', 'trf-amount-to'].forEach(id => el(id)?.addEventListener('input', updateTransferForm));
   el('sub-add-form')?.addEventListener('submit', handleSaveSubAdd);
   el('sub-add-search')?.addEventListener('input', renderSubAddList);
 
