@@ -168,9 +168,9 @@ function renderDashboard() {
   const exp    = txs.filter(t => t.amountEUR < 0);
   const inc    = txs.filter(t => t.amountEUR > 0);
 
-  const fx       = Data.shareFactors();
+  const fx       = Data.adjustments();
   const totalExp = exp.reduce((s,t) => s + Math.abs(Data.myAmount(t, fx)), 0);
-  const totalInc = inc.reduce((s,t) => s + t.amountEUR, 0);
+  const totalInc = inc.reduce((s,t) => s + Data.myAmount(t, fx), 0);
   const budgets  = Data.getAllBudgets(ym);
   const totalBud = Object.values(budgets).reduce((s,v) => s+v, 0);
   const remaining = totalBud - totalExp;
@@ -233,7 +233,7 @@ function renderDashboard() {
   refreshIcons();
 }
 
-function renderTxRow(t, cats, selectable = false) {
+function renderTxRow(t, cats, selectable = false, adj = Data.adjustments()) {
   const style    = Charts.categoryStyle(t.category);
   const hasNote  = !!(t.notes && t.notes.trim());
   const wallet   = t.walletId ? Data.getWallet(t.walletId) : null;
@@ -259,6 +259,7 @@ function renderTxRow(t, cats, selectable = false) {
         ${sourceIcon(t.source)}${walletTag}
       </div>
       ${t.details ? `<div class="tx-details" title="${escHtml(t.details)}">${escHtml(shortDetails(t.details))}</div>` : ''}
+      ${reimburseTag(t, adj)}
       ${noteSnippet}
     </div>
     <div class="tx-side">
@@ -266,6 +267,7 @@ function renderTxRow(t, cats, selectable = false) {
       <div class="tx-actions">
         <button class="btn-icon" onclick="openEditTxModal('${t.id}')" title="Modifica"><i data-lucide="pencil" class="lucide-icon icon-sm"></i></button>
         <button class="note-btn ${hasNote ? 'has-note' : ''}" onclick="openNoteModal('${t.id}')" title="${hasNote ? 'Modifica nota' : 'Aggiungi nota'}"><i data-lucide="sticky-note" class="lucide-icon icon-sm"></i></button>
+        ${Reimbursements.canPayBack(t) || Reimbursements.canBePaid(t) ? `<button class="btn-icon reimburse-btn" onclick="openReimburseModal('${t.id}')" title="${t.amountEUR < 0 ? 'Collega un rimborso' : 'Usa come rimborso'}"><i data-lucide="hand-coins" class="lucide-icon icon-sm"></i></button>` : ''}
         <button class="btn-icon danger" onclick="deleteTx('${t.id}')" title="Elimina"><i data-lucide="trash-2" class="lucide-icon icon-sm"></i></button>
       </div>
     </div>
@@ -284,6 +286,7 @@ function renderTxList(txs, cats, selectable = false) {
     return d.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long',
       ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) });
   };
+  const adj = Data.adjustments();
   const groups = [];
   txs.forEach(t => {
     const g = groups[groups.length - 1];
@@ -292,7 +295,7 @@ function renderTxList(txs, cats, selectable = false) {
   return groups.map(g => {
     const total = g.txs.reduce((s, t) => s + (t.amountEUR || 0), 0);
     return `<div class="tx-day"><span>${escHtml(dayLabel(g.date))}</span><span class="tx-day-total">${fmtSigned(total)}</span></div>` +
-      g.txs.map(t => renderTxRow(t, cats, selectable)).join('');
+      g.txs.map(t => renderTxRow(t, cats, selectable, adj)).join('');
   }).join('');
 }
 
@@ -1607,7 +1610,7 @@ function subMonthlySeries(items) {
   const idx = new Map(months.map((m, i) => [m, i]));
   const subs = months.map(() => 0), rec = months.map(() => 0);
   const byId = new Map(Data.get().transactions.map(t => [t.id, t]));
-  const fx = Data.shareFactors();
+  const fx = Data.adjustments();
   items.filter(i => i.userStatus !== 'dismissed').forEach(i => {
     const target = i.kind === 'subscription' ? subs : i.kind === 'recurring' ? rec : null;
     if (!target) return;
@@ -1979,6 +1982,103 @@ async function handleSaveNote(e) {
 }
 
 
+// ── REIMBURSEMENTS ────────────────────────────────────────────
+// The link is saved on the income (`reimburses`), whichever side it is opened from. See js/reimbursements.js.
+let reimb = { id: null, selected: new Set() };
+
+// Line under a linked transaction: what it really counts
+function reimburseTag(t, adj) {
+  const used = (adj.refund[t.id] || 0) / 100;
+  if (!used) return '';
+  const left = Math.abs(Data.netAmount(t, adj));
+  const text = t.amountEUR < 0
+    ? left ? `Netto ${fmt(left)}` : 'Rimborsata'
+    : left ? `Netto ${fmt(left)}` : 'Rimborso';
+  return `<button type="button" class="reimburse-tag" onclick="openReimburseModal('${t.id}')"><i data-lucide="hand-coins" class="lucide-icon icon-xs"></i>${text}</button>`;
+}
+
+function openReimburseModal(id) {
+  const txs = Data.get().transactions;
+  const t = txs.find(x => x.id === id);
+  if (!Reimbursements.canPayBack(t) && !Reimbursements.canBePaid(t)) return;
+  const isExpense = t.amountEUR < 0;
+  const linked = isExpense ? Reimbursements.incomesOf(txs, id).map(x => x.id)
+    : Reimbursements.linksOf(t).filter(x => Reimbursements.canBePaid(txs.find(y => y.id === x)));
+  reimb = { id, linked, selected: new Set(linked) };
+  setText('reimburse-title', isExpense ? 'Collega un rimborso' : 'Usa come rimborso');
+  setText('reimburse-info', `${fmtDay(t.date)} · ${t.description} · ${fmtSigned(t.amountEUR)}`);
+  setText('reimburse-hint', isExpense ? 'Scegli le entrate con cui ti hanno ridato i soldi.' : 'Scegli le spese che avevi anticipato.');
+  el('reimburse-search').value = '';
+  el('reimburse-search').placeholder = isExpense ? 'Cerca un\'entrata…' : 'Cerca una spesa…';
+  renderReimburseList();
+  el('modal-reimburse').classList.remove('hidden');
+}
+
+function closeReimburseModal() { el('modal-reimburse').classList.add('hidden'); }
+
+// Saved ones first, then the closest in time
+function renderReimburseList() {
+  const txs = Data.get().transactions;
+  const t = txs.find(x => x.id === reimb.id);
+  if (!t) return;
+  const q = el('reimburse-search').value.trim().toLowerCase();
+  const fits = t.amountEUR < 0 ? Reimbursements.canPayBack : Reimbursements.canBePaid;
+  const far = x => Math.abs(new Date(x.date) - new Date(t.date));
+  const first = new Set(reimb.linked);
+  const adj = Data.adjustments();
+  const list = txs.filter(x => fits(x) && (reimb.selected.has(x.id) || !q ||
+      [x.description, x.notes, x.details, String(Math.abs(x.amountEUR)).replace('.', ',')].some(s => (s || '').toLowerCase().includes(q))))
+    .sort((a, b) => first.has(b.id) - first.has(a.id) || far(a) - far(b)).slice(0, 60);
+  set('reimburse-list', list.length ? list.map(x => {
+    const on = reimb.selected.has(x.id);
+    const other = !first.has(x.id) && adj.refund[x.id]
+      ? ` · ${x.amountEUR < 0 ? `già rimborsati ${fmt(adj.refund[x.id] / 100)}` : 'già usata per un\'altra spesa'}` : '';
+    return `<button type="button" role="checkbox" aria-checked="${on}" class="sub-pick${on ? ' selected' : ''}" data-id="${escHtml(x.id)}" onclick="toggleReimburse(this.dataset.id)">
+      <span class="sub-pick-main"><strong>${escHtml(x.description)}</strong><span class="muted small">${fmtDay(x.date)}${other}</span></span>
+      <span class="sub-pick-amount">${fmtSigned(x.amountEUR)}</span>
+    </button>`;
+  }).join('') : '<div class="muted small sub-pick-empty">Nessun movimento trovato</div>');
+  renderReimburseResult();
+}
+
+function toggleReimburse(id) {
+  if (reimb.selected.has(id)) reimb.selected.delete(id); else reimb.selected.add(id);
+  renderReimburseList();
+}
+
+// [income id, its new list of expenses] for every income the selection changes
+function reimburseChanges() {
+  const txs = Data.get().transactions;
+  const t = txs.find(x => x.id === reimb.id);
+  if (t.amountEUR > 0) return [[t.id, [...reimb.selected]]];
+  return [...new Set([...reimb.linked, ...reimb.selected])]
+    .filter(id => reimb.linked.includes(id) !== reimb.selected.has(id)).map(id => {
+      const rest = Reimbursements.linksOf(txs.find(x => x.id === id)).filter(x => x !== t.id);
+      return [id, reimb.selected.has(id) ? [...rest, t.id] : rest];
+    });
+}
+
+// What the totals would be with the current selection
+function renderReimburseResult() {
+  const changes = new Map(reimburseChanges());
+  const txs = Data.get().transactions.map(x => changes.has(x.id) ? { ...x, reimburses: changes.get(x.id) } : x);
+  const t = txs.find(x => x.id === reimb.id);
+  const used = (Reimbursements.compute(txs)[t.id] || 0) / 100;
+  const left = Math.abs(t.amountEUR) - used;
+  setText('reimburse-result', t.amountEUR < 0
+    ? `A tuo carico ${fmt(left)}${used ? `, rimborsati ${fmt(used)}` : ''}`
+    : used ? `${fmt(used)} riducono le spese${left > 0.004 ? `, ${fmt(left)} contano come entrata` : ''}` : `${fmt(left)} contano come entrata`);
+}
+
+function handleSaveReimburse(e) {
+  e.preventDefault();
+  if (!Data.get().transactions.some(x => x.id === reimb.id)) { closeReimburseModal(); return; }
+  saveInBackground(Promise.all(reimburseChanges().map(([id, list]) => Data.setReimburses(id, list))));
+  closeReimburseModal();
+  showToast(reimb.selected.size ? 'Rimborso collegato' : 'Rimborso scollegato', 'success');
+  navigate(S.view);
+}
+
 // ── EDIT TX MODAL ────────────────────────────────────────────────
 // The stored `type` can be a bank value (Transfer, Card Payment…): the direction comes from the amount
 function txDirection(t) {
@@ -2004,6 +2104,7 @@ function openEditTxModal(id) {
   el('edit-tx-source').value = t.source;
   el('edit-tx-notes').value = t.notes || '';
   set('edit-tx-wallet', walletOptionsHtml(t.walletId || ''));
+  setText('edit-tx-reimburse-label', t.amountEUR < 0 ? 'Collega un rimborso' : 'Usa come rimborso');
 
   el('modal-edit-tx').classList.remove('hidden');
   el('edit-tx-desc').focus();
@@ -2174,9 +2275,9 @@ function renderAnalytics() {
   const monthly  = Data.getMonthlyTotals(selYear);
 
   // Annual KPIs
-  const fx       = Data.shareFactors();
+  const fx       = Data.adjustments();
   const yearExp  = yearTxs.filter(t => t.amountEUR < 0).reduce((s,t) => s+Math.abs(Data.myAmount(t, fx)),0);
-  const yearInc  = yearTxs.filter(t => t.amountEUR > 0).reduce((s,t) => s+t.amountEUR,0);
+  const yearInc  = yearTxs.filter(t => t.amountEUR > 0).reduce((s,t) => s+Data.myAmount(t, fx),0);
   const yearNet  = yearInc - yearExp;
   setText('an-total-exp',  fmtCompact(yearExp));
   setText('an-total-inc',  fmtCompact(yearInc));
@@ -2282,7 +2383,8 @@ function prepareBalanceForecastData(year, mode = 'monthly') {
     const prevYearTxs = allTxs.filter(t => t.year === yr - 1 && t.amountEUR > 0);
     if (prevYearTxs.length > 0) {
       const prevMonths = new Set(prevYearTxs.map(t => t.month));
-      incSum = prevYearTxs.reduce((s, t) => s + t.amountEUR, 0);
+      const adj = Data.adjustments();
+      incSum = prevYearTxs.reduce((s, t) => s + Data.myAmount(t, adj), 0);
       incCount = prevMonths.size;
     }
   }
@@ -2312,9 +2414,8 @@ function prepareBalanceForecastData(year, mode = 'monthly') {
           continue;
         }
         // Mese con dati reali
-        const monthIncome = monthlyData[k]?.income || 0;
-        const monthExp    = monthlyData[k]?.expenses || 0;
-        currentBalance += (monthIncome - monthExp);
+        // Importi interi: rimborsi e quote contano nelle spese, non nei soldi passati dal conto
+        currentBalance += yearTxs.filter(t => t.month === k).reduce((s, t) => s + t.amountEUR, 0);
         realData.push(parseFloat(currentBalance.toFixed(2)));
         forecastData.push(null);
         if (m === lastActualMonth) lastRealVal = currentBalance;
@@ -3158,6 +3259,8 @@ document.addEventListener('DOMContentLoaded', () => {
   el('bal-m-date')?.addEventListener('input', updateBalancePreview);
   el('transfer-form')?.addEventListener('submit', handleSaveTransfer);
   ['trf-from', 'trf-to', 'trf-date', 'trf-amount-from', 'trf-amount-to'].forEach(id => el(id)?.addEventListener('input', updateTransferForm));
+  el('reimburse-form')?.addEventListener('submit', handleSaveReimburse);
+  el('reimburse-search')?.addEventListener('input', renderReimburseList);
   el('sub-add-form')?.addEventListener('submit', handleSaveSubAdd);
   el('sub-add-search')?.addEventListener('input', renderSubAddList);
 

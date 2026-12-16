@@ -29,7 +29,7 @@
   <!-- Lucide Icons -->
   <script src="https://cdn.jsdelivr.net/npm/lucide@0.395.0/dist/umd/lucide.min.js"></script>
 
-  <link rel="stylesheet" href="css/styles.css?v=2.2.1">
+  <link rel="stylesheet" href="css/styles.css?v=2.3.0">
 </head>
 <body>
 
@@ -1095,6 +1095,9 @@
           <label for="edit-tx-notes">Note <span class="optional">opzionale</span></label>
           <input type="text" id="edit-tx-notes" placeholder="es. Dettagli o promemoria…">
         </div>
+        <button type="button" class="btn btn-secondary btn-sm mt-1" onclick="openReimburseModal(el('edit-tx-id').value)">
+          <i data-lucide="hand-coins" class="lucide-icon icon-sm"></i> <span id="edit-tx-reimburse-label">Collega un rimborso</span>
+        </button>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" onclick="closeEditTxModal()">Annulla</button>
@@ -1295,18 +1298,51 @@
   </div>
 </div>
 
+<!-- ══════════════════════════════════════════════════════════ -->
+<!--  MODAL: REIMBURSEMENT                                     -->
+<!-- ══════════════════════════════════════════════════════════ -->
+<div id="modal-reimburse" class="modal-overlay hidden">
+  <div class="modal-content modal-md">
+    <div class="modal-header">
+      <div style="min-width:0">
+        <h3 id="reimburse-title">Collega un rimborso</h3>
+        <div class="muted small" id="reimburse-info"></div>
+      </div>
+      <button class="icon-btn" onclick="closeReimburseModal()" aria-label="Chiudi">
+        <i data-lucide="x" class="lucide-icon"></i>
+      </button>
+    </div>
+    <form id="reimburse-form">
+      <div class="modal-body">
+        <p class="muted small mb-1" id="reimburse-hint"></p>
+        <div class="search-input-wrap mb-1">
+          <i data-lucide="search" class="lucide-icon icon-sm search-icon"></i>
+          <input type="text" id="reimburse-search" class="input-with-icon" autocomplete="off" aria-label="Cerca">
+        </div>
+        <div class="sub-pick-list" id="reimburse-list"></div>
+        <p class="reimburse-result" id="reimburse-result" aria-live="polite"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeReimburseModal()">Annulla</button>
+        <button type="submit" class="btn btn-primary">Salva</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- Scripts -->
 <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-firestore-compat.js"></script>
 <script src="js/firebase.js?v=2.0"></script>
 <script src="js/auth.js?v=2.0"></script>
-<script src="js/data.js?v=2.9"></script>
-<script src="js/import.js?v=3.4"></script>
+<script src="js/data.js?v=3.0"></script>
+<script src="js/import.js?v=3.5"></script>
 <script src="js/subscriptions.js?v=1.2"></script>
-<script src="js/balances.js?v=1.1"></script>
-<script src="js/charts.js?v=3.2"></script>
-<script src="js/app.js?v=3.6"></script>
+<script src="js/reimbursements.js?v=1.0"></script>
+<script src="js/balances.js?v=1.2"></script>
+<script src="js/charts.js?v=3.3"></script>
+<script src="js/app.js?v=3.7"></script>
 <script>
   // Offline support for the home-screen app (https or localhost only)
   if ('serviceWorker' in navigator) {

@@ -225,7 +225,7 @@ const Charts = (() => {
     const labels = MONTHS;
     const catMap = {};
 
-    const fx = Data.shareFactors();
+    const fx = Data.adjustments();
     txs.filter(t => t.category !== '__exchange__' && t.amountEUR < 0).forEach(t => {
       const m = new Date(t.date).getMonth(); // 0-11
       const c = t.category || 'Altro';
@@ -460,6 +460,8 @@ const Charts = (() => {
   // ── Wallet timeline — balance from the base: income adds, expenses subtract ──
   function walletTimeline(id, txs, base) {
     const t = theme();
+    const adj = Data.adjustments();
+    txs = txs.map(x => ({ ...x, amountEUR: Data.netAmount(x, adj) }));
     const sorted = [...txs].sort((a, b) => a.date.localeCompare(b.date));
     const first = sorted[0].date, last = sorted[sorted.length - 1].date;
     const spanDays = (new Date(last) - new Date(first)) / 86400000;

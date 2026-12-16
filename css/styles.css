@@ -821,6 +821,12 @@ th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .bal-row { margin-bottom: 0.9rem; }
 .bal-row input { font-size: 1.1rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .bal-preview { margin-top: 0.35rem; font-weight: 600; min-height: 1.3em; }
+.reimburse-tag {
+  display: inline-flex; align-items: center; gap: 0.3rem; align-self: flex-start; text-align: left;
+  border: none; padding: 0.15rem 0.55rem; border-radius: 10px; cursor: pointer;
+  background: var(--success-soft); color: var(--success); font: inherit; font-size: 0.76rem; font-weight: 700; white-space: nowrap;
+}
+.reimburse-result { margin-top: 12px; font-weight: 700; }
 .chart-note { margin-top: 14px; max-width: 80ch; }
 .chart-note-more { margin-top: 6px; }
 .chart-note-more summary { cursor: pointer; font-weight: 700; color: var(--text); }
@@ -1262,6 +1268,7 @@ tr.imp-excluded td:nth-child(2) { opacity: 1; }
   .bal-detail-card .bal-stats { padding: 12px; }
   .bal-detail-card .bal-stats strong { font-size: 0.95rem; }
   #bal-overview, #bal-detail { gap: 14px; }
+  .reimburse-btn { display: none; } /* on phones it is in the edit window */
   #bal-hero .hero-stats { grid-template-columns: 1fr 1fr; }
   #bal-hero .hero-stat:last-child { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; }
   #bal-overview .page-actions { width: 100%; }

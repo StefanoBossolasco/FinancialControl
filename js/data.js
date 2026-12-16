@@ -289,6 +289,7 @@ const Data = (() => {
   // ── Wallets ─────────────────────────────────────────────────
   // users/{uid}/wallets/{id}: { name, amount, color, startDate?, endDate?, notes?, createdAt }
   // Transactions reference a wallet through the optional `walletId` field.
+  // Other optional transaction fields: details, fee, reimburses (see js/reimbursements.js).
   function getWallets() {
     if (!_data) return [];
     return [...(_data.wallets || [])].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
@@ -347,14 +348,15 @@ const Data = (() => {
     if (!wallet) return null;
     const txs = getTransactions({ walletId: id });
     const allocated = Number(wallet.amount) || 0;
-    const spent   = txs.filter(t => t.amountEUR < 0).reduce((s, t) => s + Math.abs(t.amountEUR), 0);
-    const credits = txs.filter(t => t.amountEUR > 0).reduce((s, t) => s + t.amountEUR, 0);
+    const adj = adjustments();
+    const spent   = txs.filter(t => t.amountEUR < 0).reduce((s, t) => s + Math.abs(netAmount(t, adj)), 0);
+    const credits = txs.filter(t => t.amountEUR > 0).reduce((s, t) => s + netAmount(t, adj), 0);
     const available = allocated + credits;
     const remaining = available - spent;
     const pctUsed = available > 0 ? (spent / available) * 100 : (spent > 0 ? Infinity : 0);
     const byCategory = {};
-    txs.filter(t => t.amountEUR < 0)
-      .forEach(t => { byCategory[t.category] = (byCategory[t.category] || 0) + Math.abs(t.amountEUR); });
+    txs.filter(t => t.amountEUR < 0 && netAmount(t, adj))
+      .forEach(t => { byCategory[t.category] = (byCategory[t.category] || 0) + Math.abs(netAmount(t, adj)); });
     const status = remaining > 0.005 ? 'positive' : remaining < -0.005 ? 'negative' : 'zero';
     return { wallet, txs, allocated, spent, credits, available, remaining, pctUsed, byCategory, status };
   }
@@ -385,10 +387,29 @@ const Data = (() => {
     return _shareCache.map;
   }
 
-  // What a transaction costs me (amountEUR, scaled for shared subscriptions)
-  function myAmount(t, factors = shareFactors()) {
-    const f = factors[t.id];
-    return f ? Math.round(t.amountEUR * f * 100) / 100 : t.amountEUR;
+  // What changes how much a transaction counts in income and spending: split subscriptions and reimbursements.
+  // Compute it once per render and pass it to myAmount.
+  function adjustments() {
+    return { share: shareFactors(), refund: _data ? Reimbursements.compute(_data.transactions) : {} };
+  }
+
+  // amountEUR without the money paid back (an expense) or used to pay back (an income)
+  function netAmount(t, adj = adjustments()) {
+    const r = (adj.refund[t.id] || 0) / 100;
+    return r ? Math.round((t.amountEUR < 0 ? t.amountEUR + r : t.amountEUR - r) * 100) / 100 : t.amountEUR;
+  }
+
+  // What a transaction counts for me: net of reimbursements, and only my part of a shared subscription.
+  // When both apply the money back covers the others' part first, so it is not taken off twice.
+  function myAmount(t, adj = adjustments()) {
+    const f = adj.share[t.id];
+    const net = netAmount(t, adj);
+    return f ? Math.max(Math.round(t.amountEUR * f * 100) / 100, net) : net;
+  }
+
+  // An income pays back these expenses ([] removes the link)
+  function setReimburses(incomeId, expenseIds) {
+    return updateTransaction(incomeId, { reimburses: expenseIds.length ? expenseIds : undefined });
   }
 
   // Fields left out of `pref` keep their saved value; name: '' removes the custom name
@@ -493,7 +514,7 @@ const Data = (() => {
       months[k] = { income: 0, expenses: 0, net: 0 };
     }
     if (!_data) return months;
-    const fx = shareFactors();
+    const fx = adjustments();
     _data.transactions
       .filter(t => t.year === yr && t.category !== '__exchange__')
       .forEach(t => {
@@ -510,21 +531,21 @@ const Data = (() => {
   function getCategoryTotals(yearMonth) {
     const totals = {};
     if (!_data) return totals;
-    const fx = shareFactors();
+    const fx = adjustments();
     _data.transactions
       .filter(t => t.month === yearMonth && t.category !== '__exchange__' && t.amountEUR < 0)
-      .forEach(t => { totals[t.category] = (totals[t.category] || 0) + Math.abs(myAmount(t, fx)); });
+      .forEach(t => { const a = Math.abs(myAmount(t, fx)); if (a) totals[t.category] = (totals[t.category] || 0) + a; });
     return totals;
   }
 
   function getAnnualCategoryTotals(year) {
     const totals = {};
     if (!_data) return totals;
-    const fx = shareFactors();
+    const fx = adjustments();
     const yr = parseInt(year);
     _data.transactions
       .filter(t => t.year === yr && t.category !== '__exchange__' && t.amountEUR < 0)
-      .forEach(t => { totals[t.category] = (totals[t.category] || 0) + Math.abs(myAmount(t, fx)); });
+      .forEach(t => { const a = Math.abs(myAmount(t, fx)); if (a) totals[t.category] = (totals[t.category] || 0) + a; });
     return totals;
   }
 
@@ -617,7 +638,7 @@ const Data = (() => {
     addExchangeRates, getExchangeRates, getWeightedAverageRate,
     getCategories, addCategory, deleteCategory,
     getWallets, getWallet, saveWallet, deleteWallet, getWalletStats, assignWallet,
-    getSubscriptionPrefs, getSubscriptions, setSubscriptionPref, clearSubscriptionPref, shareFactors, myAmount,
+    getSubscriptionPrefs, getSubscriptions, setSubscriptionPref, clearSubscriptionPref, adjustments, netAmount, myAmount, setReimburses,
     getAccountMovements, addBalanceChecks, deleteBalanceCheck, addAccountMovements, deleteAccountMovements,
     getMonthlyTotals, getCategoryTotals, getAnnualCategoryTotals,
     getAvailableYears, getAvailableMonths,
